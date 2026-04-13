@@ -77,13 +77,15 @@ function graphModelToFlow(graph: GraphModel) {
       target: edge.targetNodeId,
       sourceHandle: `out:${edge.sourceResourceId}`,
       targetHandle: `in:${edge.targetResourceId}`,
+      //type: "resourceEdge",
       markerEnd: { type: MarkerType.ArrowClosed },
-      label: `${sourceResource?.name || "Unknown"} → ${targetResource?.name || "Unknown"}`,
       data: {
         sourceResourceId: edge.sourceResourceId,
         targetResourceId: edge.targetResourceId,
         sourceResourceName: sourceResource?.name || "Unknown",
         targetResourceName: targetResource?.name || "Unknown",
+        description: edge.description || "",
+        //bend: edge.bend ?? 0,
       },
     };
   });
@@ -117,6 +119,8 @@ function flowToGraphModel({ graphId, graphName, nodes, edges }: {
       targetNodeId: edge.target,
       sourceResourceId: edge.data.sourceResourceId,
       targetResourceId: edge.data.targetResourceId,
+      description: edge.data.description || "",
+      //bend: edge.data.bend ?? 0,
     })),
   };
 }
@@ -308,6 +312,67 @@ function ResourceEdgePicker({ pendingConnection, nodes, onCancel, onConfirm }: a
   );
 }*/
 
+function EdgeInspector({
+  edge,
+  onChangeEdge,
+  onDeleteEdge,
+}: {
+  edge: any;
+  onChangeEdge: (edge: any) => void;
+  onDeleteEdge: (edgeId: string) => void;
+}) {
+  if (!edge) return null;
+
+  const patchData = (patch: any) =>
+    onChangeEdge({
+      ...edge,
+      data: {
+        ...edge.data,
+        ...patch,
+      },
+    });
+
+  return (
+    <ScrollArea className="h-full">
+      <div className="space-y-4 p-4">
+        <Card className="rounded-2xl">
+          <CardHeader className="pb-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <CardTitle className="text-base">Edge inspector</CardTitle>
+                <div className="mt-1 text-sm text-muted-foreground">
+                  Edit edge metadata and visibility.
+                </div>
+              </div>
+              <Button variant="destructive" size="sm" onClick={() => onDeleteEdge(edge.id)}>
+                <Trash2 className="mr-1 h-4 w-4" /> Delete
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="text-sm">
+              <div className="font-medium">Mapping</div>
+              <div className="text-muted-foreground">
+                {edge.data.sourceResourceName} → {edge.data.targetResourceName}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-sm font-medium">Description</div>
+              <Textarea
+                value={edge.data.description || ""}
+                onChange={(e) => patchData({ description: e.target.value })}
+                className="min-h-[120px]"
+                placeholder="Describe what this dependency/flow means..."
+              />
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    </ScrollArea>
+  );
+}
+
 function Inspector({ node, onChangeNode, onDeleteNode }: any) {
   if (!node) {
     return <div className="flex h-full items-center justify-center p-6 text-center text-sm text-muted-foreground">Select a node to edit its resources and spaces.</div>;
@@ -387,6 +452,7 @@ export default function Page() {
   const [isSaving, setIsSaving] = useState(false);
   //const [pendingConnection, setPendingConnection] = useState<{ source: string; target: string } | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
 
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState([]);
@@ -427,6 +493,11 @@ export default function Page() {
   }, [graphId, refreshGraphs, setEdges, setNodes]);
 
   const selectedNode = useMemo(() => nodes.find((node) => node.id === selectedNodeId) || null, [nodes, selectedNodeId]);
+
+  const selectedEdge = useMemo(
+  () => edges.find((edge) => edge.id === selectedEdgeId) || null,
+  [edges, selectedEdgeId]
+  );
 
   const saveGraph = useCallback(async () => {
     setIsSaving(true);
@@ -482,6 +553,8 @@ const onConnect = useCallback(
             targetResourceId,
             sourceResourceName: sourceResource.name,
             targetResourceName: targetResource.name,
+            description: "",
+            //bend: 0,
           },
         },
       ];
@@ -517,6 +590,15 @@ const onConnect = useCallback(
     setEdges((eds) => eds.filter((edge) => edge.source !== id && edge.target !== id));
     setSelectedNodeId((current) => (current === id ? null : current));
   }, [setEdges, setNodes]);
+
+  const updateEdge = useCallback((updatedEdge: any) => {
+  setEdges((eds) => eds.map((edge) => (edge.id === updatedEdge.id ? updatedEdge : edge)));
+}, [setEdges]);
+
+  const deleteEdge = useCallback((id: string) => {
+  setEdges((eds) => eds.filter((edge) => edge.id !== id));
+  setSelectedEdgeId((current) => (current === id ? null : current));
+}, [setEdges]);
 
   if (!isLoaded) {
     return <div className="flex h-screen items-center justify-center bg-slate-50"><div className="text-sm text-muted-foreground">Loading graph...</div></div>;
@@ -558,7 +640,14 @@ const onConnect = useCallback(
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
               onConnect={onConnect}
-              onNodeClick={(_, node) => setSelectedNodeId(node.id)}
+              onNodeClick={(_, node) => {
+                setSelectedNodeId(node.id);
+                setSelectedEdgeId(null);
+              }}
+              onEdgeClick={(_, edge) => {
+                setSelectedEdgeId(edge.id);
+                setSelectedNodeId(null);
+              }}
               fitView
             >
               <Background />
@@ -571,7 +660,19 @@ const onConnect = useCallback(
         <Card className="col-span-4 rounded-3xl border shadow-sm">
           <CardHeader className="border-b pb-4"><CardTitle className="text-xl">Inspector</CardTitle></CardHeader>
           <CardContent className="h-[calc(100%-88px)] p-0">
-            <Inspector node={selectedNode} onChangeNode={updateNode} onDeleteNode={deleteNode} />
+            {selectedEdge ? (
+              <EdgeInspector
+                edge={selectedEdge}
+                onChangeEdge={updateEdge}
+                onDeleteEdge={deleteEdge}
+              />
+            ) : (
+              <Inspector
+                node={selectedNode}
+                onChangeNode={updateNode}
+                onDeleteNode={deleteNode}
+              />
+            )}
           </CardContent>
         </Card>
       </div>

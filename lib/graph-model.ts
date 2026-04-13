@@ -34,6 +34,7 @@ export type EdgeModel = {
   targetNodeId: string;
   sourceResourceId: string;
   targetResourceId: string;
+  description?: string;
 };
 
 export type GraphModel = {
