@@ -21,7 +21,6 @@ export type NodeModel = {
   id: string;
   name: string;
   description: string;
-  position: { x: number; y: number };
   inputs: ResourceModel[];
   outputs: ResourceModel[];
   spaces: NodeSpacesModel;
@@ -34,7 +33,7 @@ export type EdgeModel = {
   targetNodeId: string;
   sourceResourceId: string;
   targetResourceId: string;
-  description?: string;
+  description: string;
 };
 
 export type GraphModel = {
@@ -69,12 +68,11 @@ export function createDefaultSpaces(): NodeSpacesModel {
   };
 }
 
-export function createDefaultNodeModel(name = "Node", position = { x: 200, y: 200 }): NodeModel {
+export function createDefaultNodeModel(name = "Node"): NodeModel {
   return {
     id: makeId(),
     name,
     description: "",
-    position,
     inputs: [],
     outputs: [],
     spaces: createDefaultSpaces(),
@@ -83,8 +81,9 @@ export function createDefaultNodeModel(name = "Node", position = { x: 200, y: 20
 }
 
 export function createSeedGraph(): GraphModel {
-  const outputId = makeId();
-  const inputId = makeId();
+  const requirementsOutputId = makeId();
+  const requirementsInputId = makeId();
+  const workingBuildOutputId = makeId();
 
   return {
     id: "main",
@@ -95,11 +94,10 @@ export function createSeedGraph(): GraphModel {
         id: "n1",
         name: "Collect Requirements",
         description: "Gather and validate incoming requirements.",
-        position: { x: 80, y: 120 },
         inputs: [],
         outputs: [
           {
-            id: outputId,
+            id: requirementsOutputId,
             name: "Requirements Spec",
             description: "Validated spec",
             contracts: [],
@@ -117,10 +115,9 @@ export function createSeedGraph(): GraphModel {
         id: "n2",
         name: "Implement Feature",
         description: "Turn requirements into implementation tasks.",
-        position: { x: 420, y: 220 },
         inputs: [
           {
-            id: inputId,
+            id: requirementsInputId,
             name: "Requirements Spec",
             description: "Validated spec",
             contracts: [],
@@ -128,7 +125,7 @@ export function createSeedGraph(): GraphModel {
         ],
         outputs: [
           {
-            id: makeId(),
+            id: workingBuildOutputId,
             name: "Working Build",
             description: "Initial implementation",
             contracts: [],
@@ -148,8 +145,9 @@ export function createSeedGraph(): GraphModel {
         id: "e1-2",
         sourceNodeId: "n1",
         targetNodeId: "n2",
-        sourceResourceId: outputId,
-        targetResourceId: inputId,
+        sourceResourceId: requirementsOutputId,
+        targetResourceId: requirementsInputId,
+        description: "The implementation node consumes the validated requirements specification.",
       },
     ],
   };

@@ -33,18 +33,10 @@ pub struct NodeSpacesModel {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub struct PositionModel {
-    pub x: f64,
-    pub y: f64,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
 pub struct NodeModel {
     pub id: String,
     pub name: String,
     pub description: String,
-    pub position: PositionModel,
     pub inputs: Vec<ResourceModel>,
     pub outputs: Vec<ResourceModel>,
     pub spaces: NodeSpacesModel,
@@ -59,6 +51,7 @@ pub struct EdgeModel {
     pub target_node_id: String,
     pub source_resource_id: String,
     pub target_resource_id: String,
+    pub description: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -80,17 +73,6 @@ pub struct GraphSummary {
 }
 
 fn storage_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    /*
-    let documents = app
-        .path()
-        .document_dir()
-        .map_err(|e| format!("failed to resolve Documents folder: {e}"))?;
-
-    let target = documents.join(APP_FOLDER_NAME).join(GRAPH_FOLDER_NAME);
-    fs::create_dir_all(&target).map_err(|e| format!("failed to create storage folder: {e}"))?;
-    Ok(target)
-}
-*/
     let base = app
         .path()
         .app_data_dir()

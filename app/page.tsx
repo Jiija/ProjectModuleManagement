@@ -1,17 +1,20 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo } from "react";
 import {
   ReactFlow,
   MiniMap,
   Controls,
   Background,
-  useEdgesState,
-  useNodesState,
   Handle,
   Position,
-  MarkerType,
   useUpdateNodeInternals,
+  applyNodeChanges,
+  applyEdgeChanges,
+  type EdgeChange,
+  type NodeChange,
+  type Node,
+  type Edge,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 
@@ -31,106 +34,24 @@ import {
   ListTodo,
   GitBranch,
   FileText,
-  ArrowRightLeft,
   Save,
   FolderOpen,
 } from "lucide-react";
 
-import {
-  createDefaultNodeModel,
-  createSeedGraph,
-  makeId,
-  type GraphModel,
-  type GraphSummary,
-  type NodeSpacesModel,
-  type ResourceModel,
-} from "@/lib/graph-model";
-import { TauriGraphRepository } from "@/lib/tauri-graph-repository";
-
-const graphRepository = new TauriGraphRepository();
-
-function graphModelToFlow(graph: GraphModel) {
-  const nodes = graph.nodes.map((node) => ({
-    id: node.id,
-    type: "domainNode",
-    position: node.position,
-    data: {
-      label: node.name,
-      description: node.description,
-      inputs: node.inputs,
-      outputs: node.outputs,
-      spaces: node.spaces,
-    },
-  }));
-
-
-  
-  const edges = graph.edges.map((edge) => {
-    const sourceNode = graph.nodes.find((node) => node.id === edge.sourceNodeId);
-    const targetNode = graph.nodes.find((node) => node.id === edge.targetNodeId);
-    const sourceResource = sourceNode?.outputs.find((resource) => resource.id === edge.sourceResourceId);
-    const targetResource = targetNode?.inputs.find((resource) => resource.id === edge.targetResourceId);
-
-    return {
-      id: edge.id,
-      source: edge.sourceNodeId,
-      target: edge.targetNodeId,
-      sourceHandle: `out:${edge.sourceResourceId}`,
-      targetHandle: `in:${edge.targetResourceId}`,
-      //type: "resourceEdge",
-      markerEnd: { type: MarkerType.ArrowClosed },
-      data: {
-        sourceResourceId: edge.sourceResourceId,
-        targetResourceId: edge.targetResourceId,
-        sourceResourceName: sourceResource?.name || "Unknown",
-        targetResourceName: targetResource?.name || "Unknown",
-        description: edge.description || "",
-        //bend: edge.bend ?? 0,
-      },
-    };
-  });
-
-  return { nodes, edges };
-}
-
-function flowToGraphModel({ graphId, graphName, nodes, edges }: {
-  graphId: string;
-  graphName: string;
-  nodes: any[];
-  edges: any[];
-}): GraphModel {
-  return {
-    id: graphId,
-    name: graphName,
-    updatedAt: new Date().toISOString(),
-    nodes: nodes.map((node) => ({
-      id: node.id,
-      name: node.data.label,
-      description: node.data.description,
-      position: node.position,
-      inputs: node.data.inputs,
-      outputs: node.data.outputs,
-      spaces: node.data.spaces,
-      internalGraphId: null,
-    })),
-    edges: edges.map((edge) => ({
-      id: edge.id,
-      sourceNodeId: edge.source,
-      targetNodeId: edge.target,
-      sourceResourceId: edge.data.sourceResourceId,
-      targetResourceId: edge.data.targetResourceId,
-      description: edge.data.description || "",
-      //bend: edge.data.bend ?? 0,
-    })),
-  };
-}
+import type { EdgeModel, NodeModel, NodeSpacesModel, ResourceModel } from "@/lib/graph-model";
+import { makeId } from "@/lib/graph-model";
+import { graphToFlow } from "@/lib/graph-flow-adapter";
+import { useGraphStore } from "@/lib/graph-store";
+import { getEdgeDisplay } from "@/lib/graph-selectors";
 
 function DomainNode({ id, data, selected }: any) {
   const updateNodeInternals = useUpdateNodeInternals();
-  const inputs: ResourceModel[] = data.inputs || [];
-  const outputs: ResourceModel[] = data.outputs || [];
-  const inputIds = inputs.map((r) => r.id).join("|");
-  const outputIds = outputs.map((r) => r.id).join("|");
+  const node = data.node as NodeModel;
+  const inputs = node.inputs || [];
+  const outputs = node.outputs || [];
+
+  const inputIds = inputs.map((resource) => resource.id).join("|");
+  const outputIds = outputs.map((resource) => resource.id).join("|");
 
   useEffect(() => {
     updateNodeInternals(id);
@@ -145,9 +66,9 @@ function DomainNode({ id, data, selected }: any) {
       <div className="rounded-t-2xl border-b px-4 py-3">
         <div className="flex items-center justify-between gap-3">
           <div>
-            <div className="text-sm font-semibold">{data.label || "Untitled Node"}</div>
+            <div className="text-sm font-semibold">{node.name || "Untitled Node"}</div>
             <div className="mt-1 line-clamp-2 text-xs text-muted-foreground">
-              {data.description || "No description"}
+              {node.description || "No description"}
             </div>
           </div>
           <Badge variant="secondary" className="rounded-xl">
@@ -218,27 +139,46 @@ function ResourceListEditor({
   };
 
   const removeItem = (id: string) => onChange(items.filter((item) => item.id !== id));
+
   const addItem = () =>
     onChange([
       ...items,
-      { id: makeId(), name: `${title.slice(0, -1)} ${items.length + 1}`, description: "", contracts: [] },
+      {
+        id: makeId(),
+        name: `${title.slice(0, -1)} ${items.length + 1}`,
+        description: "",
+        contracts: [],
+      },
     ]);
 
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
         <div className="text-sm font-medium">{title}</div>
-        <Button size="sm" variant="outline" onClick={addItem}><Plus className="mr-1 h-4 w-4" /> Add</Button>
+        <Button size="sm" variant="outline" onClick={addItem}>
+          <Plus className="mr-1 h-4 w-4" /> Add
+        </Button>
       </div>
       <div className="space-y-3">
         {items.length === 0 && <div className="text-sm text-muted-foreground">No {title.toLowerCase()} yet.</div>}
         {items.map((item) => (
           <Card key={item.id} className="rounded-2xl">
             <CardContent className="space-y-2 p-3">
-              <Input value={item.name} onChange={(e) => updateItem(item.id, "name", e.target.value)} placeholder="Resource name" />
-              <Textarea value={item.description} onChange={(e) => updateItem(item.id, "description", e.target.value)} placeholder="Resource description" className="min-h-[80px]" />
+              <Input
+                value={item.name}
+                onChange={(event) => updateItem(item.id, "name", event.target.value)}
+                placeholder="Resource name"
+              />
+              <Textarea
+                value={item.description}
+                onChange={(event) => updateItem(item.id, "description", event.target.value)}
+                placeholder="Resource description"
+                className="min-h-[80px]"
+              />
               <div className="flex justify-end">
-                <Button size="sm" variant="ghost" onClick={() => removeItem(item.id)}><Trash2 className="h-4 w-4" /></Button>
+                <Button size="sm" variant="ghost" onClick={() => removeItem(item.id)}>
+                  <Trash2 className="h-4 w-4" />
+                </Button>
               </div>
             </CardContent>
           </Card>
@@ -247,140 +187,32 @@ function ResourceListEditor({
     </div>
   );
 }
-/*
-function ResourceEdgePicker({ pendingConnection, nodes, onCancel, onConfirm }: any) {
-  const sourceNode = pendingConnection ? nodes.find((node: any) => node.id === pendingConnection.source) : null;
-  const targetNode = pendingConnection ? nodes.find((node: any) => node.id === pendingConnection.target) : null;
 
-  const sourceResources = sourceNode?.data.outputs || [];
-  const targetResources = targetNode?.data.inputs || [];
+function NodeInspector({ node }: { node: NodeModel | null }) {
+  const updateNode = useGraphStore((state) => state.updateNode);
+  const deleteNode = useGraphStore((state) => state.deleteNode);
 
-  const [sourceResourceId, setSourceResourceId] = useState("");
-  const [targetResourceId, setTargetResourceId] = useState("");
-
-  useEffect(() => {
-    setSourceResourceId(sourceResources[0]?.id || "");
-    setTargetResourceId(targetResources[0]?.id || "");
-  }, [pendingConnection]);
-
-  if (!pendingConnection || !sourceNode || !targetNode) return null;
-
-  const selectedSource = sourceResources.find((r: ResourceModel) => r.id === sourceResourceId);
-  const selectedTarget = targetResources.find((r: ResourceModel) => r.id === targetResourceId);
-  const canCreate = !!selectedSource && !!selectedTarget;
-
-  return (
-    <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/30 p-4">
-      <Card className="w-full max-w-xl rounded-3xl shadow-xl">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-lg"><ArrowRightLeft className="h-5 w-5" /> Map resources for edge</CardTitle>
-          <div className="text-sm text-muted-foreground">
-            Choose which output from <span className="font-medium text-foreground">{sourceNode.data.label}</span> connects to which input on <span className="font-medium text-foreground">{targetNode.data.label}</span>.
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-2">
-              <div className="text-sm font-medium">Source output</div>
-              <select className="w-full rounded-xl border bg-background px-3 py-2 text-sm" value={sourceResourceId} onChange={(e) => setSourceResourceId(e.target.value)}>
-                <option value="" disabled>Select output resource</option>
-                {sourceResources.map((resource: ResourceModel) => (
-                  <option key={resource.id} value={resource.id}>{resource.name}</option>
-                ))}
-              </select>
-            </div>
-            <div className="space-y-2">
-              <div className="text-sm font-medium">Target input</div>
-              <select className="w-full rounded-xl border bg-background px-3 py-2 text-sm" value={targetResourceId} onChange={(e) => setTargetResourceId(e.target.value)}>
-                <option value="" disabled>Select input resource</option>
-                {targetResources.map((resource: ResourceModel) => (
-                  <option key={resource.id} value={resource.id}>{resource.name}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-          <div className="rounded-2xl border p-3 text-sm text-muted-foreground">
-            {canCreate ? <span><span className="font-medium text-foreground">{selectedSource.name}</span> → <span className="font-medium text-foreground">{selectedTarget.name}</span></span> : <span>Select one source output and one target input to create the edge.</span>}
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={onCancel}>Cancel</Button>
-            <Button disabled={!canCreate} onClick={() => onConfirm({ sourceResourceId: selectedSource.id, targetResourceId: selectedTarget.id, sourceResourceName: selectedSource.name, targetResourceName: selectedTarget.name })}>Create edge</Button>
-          </div>
-        </CardContent>
-      </Card>
-    </div>
-  );
-}*/
-
-function EdgeInspector({
-  edge,
-  onChangeEdge,
-  onDeleteEdge,
-}: {
-  edge: any;
-  onChangeEdge: (edge: any) => void;
-  onDeleteEdge: (edgeId: string) => void;
-}) {
-  if (!edge) return null;
-
-  const patchData = (patch: any) =>
-    onChangeEdge({
-      ...edge,
-      data: {
-        ...edge.data,
-        ...patch,
-      },
-    });
-
-  return (
-    <ScrollArea className="h-full">
-      <div className="space-y-4 p-4">
-        <Card className="rounded-2xl">
-          <CardHeader className="pb-3">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <CardTitle className="text-base">Edge inspector</CardTitle>
-                <div className="mt-1 text-sm text-muted-foreground">
-                  Edit edge metadata and visibility.
-                </div>
-              </div>
-              <Button variant="destructive" size="sm" onClick={() => onDeleteEdge(edge.id)}>
-                <Trash2 className="mr-1 h-4 w-4" /> Delete
-              </Button>
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <div className="text-sm">
-              <div className="font-medium">Mapping</div>
-              <div className="text-muted-foreground">
-                {edge.data.sourceResourceName} → {edge.data.targetResourceName}
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <div className="text-sm font-medium">Description</div>
-              <Textarea
-                value={edge.data.description || ""}
-                onChange={(e) => patchData({ description: e.target.value })}
-                className="min-h-[120px]"
-                placeholder="Describe what this dependency/flow means..."
-              />
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-    </ScrollArea>
-  );
-}
-
-function Inspector({ node, onChangeNode, onDeleteNode }: any) {
   if (!node) {
-    return <div className="flex h-full items-center justify-center p-6 text-center text-sm text-muted-foreground">Select a node to edit its resources and spaces.</div>;
+    return (
+      <div className="flex h-full items-center justify-center p-6 text-center text-sm text-muted-foreground">
+        Select a node or edge to edit it.
+      </div>
+    );
   }
 
-  const data = node.data;
-  const patchData = (patch: any) => onChangeNode({ ...node, data: { ...data, ...patch } });
-  const patchSpaces = (key: keyof NodeSpacesModel, value: string) => onChangeNode({ ...node, data: { ...data, spaces: { ...data.spaces, [key]: value } } });
+  const patchNode = (patch: Partial<NodeModel>) => {
+    updateNode({ ...node, ...patch });
+  };
+
+  const patchSpaces = (key: keyof NodeSpacesModel, value: string) => {
+    updateNode({
+      ...node,
+      spaces: {
+        ...node.spaces,
+        [key]: value,
+      },
+    });
+  };
 
   return (
     <ScrollArea className="h-full">
@@ -392,12 +224,23 @@ function Inspector({ node, onChangeNode, onDeleteNode }: any) {
                 <CardTitle className="text-base">Node inspector</CardTitle>
                 <div className="mt-1 text-sm text-muted-foreground">Edit the selected node and its spaces.</div>
               </div>
-              <Button variant="destructive" size="sm" onClick={() => onDeleteNode(node.id)}><Trash2 className="mr-1 h-4 w-4" /> Delete</Button>
+              <Button variant="destructive" size="sm" onClick={() => deleteNode(node.id)}>
+                <Trash2 className="mr-1 h-4 w-4" /> Delete
+              </Button>
             </div>
           </CardHeader>
           <CardContent className="space-y-3">
-            <Input value={data.label} onChange={(e) => patchData({ label: e.target.value })} placeholder="Node title" />
-            <Textarea value={data.description} onChange={(e) => patchData({ description: e.target.value })} placeholder="Node description" className="min-h-[100px]" />
+            <Input
+              value={node.name}
+              onChange={(event) => patchNode({ name: event.target.value })}
+              placeholder="Node title"
+            />
+            <Textarea
+              value={node.description}
+              onChange={(event) => patchNode({ description: event.target.value })}
+              placeholder="Node description"
+              className="min-h-[100px]"
+            />
           </CardContent>
         </Card>
 
@@ -411,31 +254,112 @@ function Inspector({ node, onChangeNode, onDeleteNode }: any) {
                 <TabsTrigger value="stateTransitions">Transitions</TabsTrigger>
               </TabsList>
               <TabsContent value="requirements" className="mt-4">
-                <div className="mb-2 flex items-center gap-2 text-sm font-medium"><FileText className="h-4 w-4" /> Requirements</div>
-                <Textarea value={data.spaces.requirements} onChange={(e) => patchSpaces("requirements", e.target.value)} className="min-h-[180px]" />
+                <div className="mb-2 flex items-center gap-2 text-sm font-medium">
+                  <FileText className="h-4 w-4" /> Requirements
+                </div>
+                <Textarea
+                  value={node.spaces.requirements}
+                  onChange={(event) => patchSpaces("requirements", event.target.value)}
+                  className="min-h-[180px]"
+                />
               </TabsContent>
               <TabsContent value="tasks" className="mt-4">
-                <div className="mb-2 flex items-center gap-2 text-sm font-medium"><ListTodo className="h-4 w-4" /> Tasks</div>
-                <Textarea value={data.spaces.tasks} onChange={(e) => patchSpaces("tasks", e.target.value)} className="min-h-[180px]" />
+                <div className="mb-2 flex items-center gap-2 text-sm font-medium">
+                  <ListTodo className="h-4 w-4" /> Tasks
+                </div>
+                <Textarea
+                  value={node.spaces.tasks}
+                  onChange={(event) => patchSpaces("tasks", event.target.value)}
+                  className="min-h-[180px]"
+                />
               </TabsContent>
               <TabsContent value="verification" className="mt-4">
-                <div className="mb-2 flex items-center gap-2 text-sm font-medium"><CheckCircle2 className="h-4 w-4" /> Verification</div>
-                <Textarea value={data.spaces.verification} onChange={(e) => patchSpaces("verification", e.target.value)} className="min-h-[180px]" />
+                <div className="mb-2 flex items-center gap-2 text-sm font-medium">
+                  <CheckCircle2 className="h-4 w-4" /> Verification
+                </div>
+                <Textarea
+                  value={node.spaces.verification}
+                  onChange={(event) => patchSpaces("verification", event.target.value)}
+                  className="min-h-[180px]"
+                />
               </TabsContent>
               <TabsContent value="stateTransitions" className="mt-4">
-                <div className="mb-2 flex items-center gap-2 text-sm font-medium"><GitBranch className="h-4 w-4" /> State transitions</div>
-                <Textarea value={data.spaces.stateTransitions} onChange={(e) => patchSpaces("stateTransitions", e.target.value)} className="min-h-[180px]" />
+                <div className="mb-2 flex items-center gap-2 text-sm font-medium">
+                  <GitBranch className="h-4 w-4" /> State transitions
+                </div>
+                <Textarea
+                  value={node.spaces.stateTransitions}
+                  onChange={(event) => patchSpaces("stateTransitions", event.target.value)}
+                  className="min-h-[180px]"
+                />
               </TabsContent>
             </Tabs>
           </CardContent>
         </Card>
 
         <Card className="rounded-2xl">
-          <CardHeader className="pb-3"><CardTitle className="flex items-center gap-2 text-base"><Boxes className="h-4 w-4" /> Resources</CardTitle></CardHeader>
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Boxes className="h-4 w-4" /> Resources
+            </CardTitle>
+          </CardHeader>
           <CardContent className="space-y-5">
-            <ResourceListEditor title="Inputs" items={data.inputs} onChange={(inputs) => patchData({ inputs })} />
+            <ResourceListEditor
+              title="Inputs"
+              items={node.inputs}
+              onChange={(inputs) => patchNode({ inputs })}
+            />
             <Separator />
-            <ResourceListEditor title="Outputs" items={data.outputs} onChange={(outputs) => patchData({ outputs })} />
+            <ResourceListEditor
+              title="Outputs"
+              items={node.outputs}
+              onChange={(outputs) => patchNode({ outputs })}
+            />
+          </CardContent>
+        </Card>
+      </div>
+    </ScrollArea>
+  );
+}
+
+function EdgeInspector({ edge }: { edge: EdgeModel | null }) {
+  const graph = useGraphStore((state) => state.graph);
+  const deleteEdge = useGraphStore((state) => state.deleteEdge);
+  const setEdgeDescription = useGraphStore((state) => state.setEdgeDescription);
+
+  if (!edge || !graph) return null;
+
+  const display = getEdgeDisplay(graph, edge);
+
+  return (
+    <ScrollArea className="h-full">
+      <div className="space-y-4 p-4">
+        <Card className="rounded-2xl">
+          <CardHeader className="pb-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <CardTitle className="text-base">Edge inspector</CardTitle>
+                <div className="mt-1 text-sm text-muted-foreground">Edit the selected edge.</div>
+              </div>
+              <Button variant="destructive" size="sm" onClick={() => deleteEdge(edge.id)}>
+                <Trash2 className="mr-1 h-4 w-4" /> Delete
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="rounded-2xl border p-3 text-sm">
+              <div className="font-medium">Mapping</div>
+              <div className="mt-1 text-muted-foreground">{display.label}</div>
+            </div>
+            <div className="space-y-2">
+              <div className="text-sm font-medium">Description</div>
+              <Textarea
+                value={edge.description}
+                onChange={(event) => setEdgeDescription(edge.id, event.target.value)}
+                className="min-h-[140px]"
+                placeholder="Describe what this edge means..."
+              />
+            </div>
           </CardContent>
         </Card>
       </div>
@@ -444,164 +368,115 @@ function Inspector({ node, onChangeNode, onDeleteNode }: any) {
 }
 
 export default function Page() {
-  const [graphId] = useState("main");
-  const [graphName, setGraphName] = useState("Main graph");
-  const [storageFolder, setStorageFolder] = useState("");
-  const [savedGraphs, setSavedGraphs] = useState<GraphSummary[]>([]);
-  const [isLoaded, setIsLoaded] = useState(false);
-  const [isSaving, setIsSaving] = useState(false);
-  //const [pendingConnection, setPendingConnection] = useState<{ source: string; target: string } | null>(null);
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const graph = useGraphStore((state) => state.graph);
+  const view = useGraphStore((state) => state.view);
+  const storageFolder = useGraphStore((state) => state.storageFolder);
+  const savedGraphs = useGraphStore((state) => state.savedGraphs);
+  const isLoaded = useGraphStore((state) => state.isLoaded);
+  const isSaving = useGraphStore((state) => state.isSaving);
+  const selectedNodeId = useGraphStore((state) => state.selectedNodeId);
+  const selectedEdgeId = useGraphStore((state) => state.selectedEdgeId);
 
-  const [nodes, setNodes, onNodesChange] = useNodesState([]);
-  const [edges, setEdges, onEdgesChange] = useEdgesState([]);
-
-  const refreshGraphs = useCallback(async () => {
-    const list = await graphRepository.listGraphs?.();
-    setSavedGraphs(list || []);
-  }, []);
+  const loadGraph = useGraphStore((state) => state.loadGraph);
+  const saveGraph = useGraphStore((state) => state.saveGraph);
+  const setGraphName = useGraphStore((state) => state.setGraphName);
+  const addNode = useGraphStore((state) => state.addNode);
+  const selectNode = useGraphStore((state) => state.selectNode);
+  const selectEdge = useGraphStore((state) => state.selectEdge);
+  const connectFromHandles = useGraphStore((state) => state.connectFromHandles);
+  const updateNodePosition = useGraphStore((state) => state.updateNodePosition);
+  const deleteNode = useGraphStore((state) => state.deleteNode);
+  const deleteEdge = useGraphStore((state) => state.deleteEdge);
 
   useEffect(() => {
-    let mounted = true;
+    loadGraph("main");
+  }, [loadGraph]);
 
-    const load = async () => {
-      const folder = await graphRepository.getStorageFolder();
-      const loaded = await graphRepository.loadGraph(graphId);
-      const graph = loaded || createSeedGraph();
+  const selectedNode = useMemo(() => {
+    if (!graph || !selectedNodeId) return null;
+    return graph.nodes.find((node) => node.id === selectedNodeId) ?? null;
+  }, [graph, selectedNodeId]);
 
-      if (!loaded) {
-        await graphRepository.saveGraph(graph);
+  const selectedEdge = useMemo(() => {
+    if (!graph || !selectedEdgeId) return null;
+    return graph.edges.find((edge) => edge.id === selectedEdgeId) ?? null;
+  }, [graph, selectedEdgeId]);
+
+  const [flowNodes, setFlowNodes] = React.useState<Node[]>([]);
+  const [flowEdges, setFlowEdges] = React.useState<Edge[]>([]);
+
+  useEffect(() => {
+    if (!graph || !view) {
+      setFlowNodes([]);
+      setFlowEdges([]);
+      return;
+    }
+
+    const nextFlow = graphToFlow(graph, view);
+    setFlowNodes(nextFlow.nodes);
+    setFlowEdges(nextFlow.edges);
+  }, [graph, view]);
+
+  const onNodesChange = useCallback(
+    (changes: NodeChange[]) => {
+      setFlowNodes((currentNodes) => applyNodeChanges(changes, currentNodes));
+
+      for (const change of changes) {
+        if (change.type === "remove") {
+          deleteNode(change.id);
+        }
       }
-
-      if (!mounted) return;
-
-      const flow = graphModelToFlow(graph);
-      setStorageFolder(folder);
-      setGraphName(graph.name);
-      setNodes(flow.nodes);
-      setEdges(flow.edges);
-      setSelectedNodeId(graph.nodes[0]?.id || null);
-      setIsLoaded(true);
-      await refreshGraphs();
-    };
-
-    load();
-    return () => {
-      mounted = false;
-    };
-  }, [graphId, refreshGraphs, setEdges, setNodes]);
-
-  const selectedNode = useMemo(() => nodes.find((node) => node.id === selectedNodeId) || null, [nodes, selectedNodeId]);
-
-  const selectedEdge = useMemo(
-  () => edges.find((edge) => edge.id === selectedEdgeId) || null,
-  [edges, selectedEdgeId]
+    },
+    [deleteNode]
   );
 
-  const saveGraph = useCallback(async () => {
-    setIsSaving(true);
-    try {
-      const graph = flowToGraphModel({ graphId, graphName, nodes, edges });
-      await graphRepository.saveGraph(graph);
-      await refreshGraphs();
-    } finally {
-      setIsSaving(false);
-    }
-  }, [edges, graphId, graphName, nodes, refreshGraphs]);
+  const onNodeDragStop = useCallback(
+    (_event: React.MouseEvent, node: Node) => {
+      updateNodePosition(node.id, node.position);
+    },
+    [updateNodePosition]
+  );
 
-const onConnect = useCallback(
-  (params: any) => {
-    if (!params.source || !params.target || params.source === params.target) return;
-
-    const sourceHandle = String(params.sourceHandle || "");
-    const targetHandle = String(params.targetHandle || "");
-
-    if (!sourceHandle.startsWith("out:") || !targetHandle.startsWith("in:")) return;
-
-    const sourceResourceId = sourceHandle.replace(/^out:/, "");
-    const targetResourceId = targetHandle.replace(/^in:/, "");
-
-    const sourceNode = nodes.find((node) => node.id === params.source);
-    const targetNode = nodes.find((node) => node.id === params.target);
-
-    const sourceResource = sourceNode?.data.outputs?.find(
-      (r: ResourceModel) => r.id === sourceResourceId
-    );
-    const targetResource = targetNode?.data.inputs?.find(
-      (r: ResourceModel) => r.id === targetResourceId
-    );
-
-    if (!sourceResource || !targetResource) return;
-
-    setEdges((eds) => {
-      const edgeId = `e-${params.source}-${params.target}-${sourceResourceId}-${targetResourceId}`;
-      if (eds.some((edge) => edge.id === edgeId)) return eds;
-
-      return [
-        ...eds,
-        {
-          id: edgeId,
-          source: params.source,
-          target: params.target,
-          sourceHandle,
-          targetHandle,
-          markerEnd: { type: MarkerType.ArrowClosed },
-          label: `${sourceResource.name} → ${targetResource.name}`,
-          data: {
-            sourceResourceId,
-            targetResourceId,
-            sourceResourceName: sourceResource.name,
-            targetResourceName: targetResource.name,
-            description: "",
-            //bend: 0,
-          },
-        },
-      ];
-    });
+  const onConnect = useCallback(
+  (connection: any) => {
+    connectFromHandles(connection);
   },
-  [nodes, setEdges]
+  [connectFromHandles]
 );
 
+  const onEdgesChange = useCallback(
+    (changes: EdgeChange[]) => {
+      setFlowEdges((currentEdges) => applyEdgeChanges(changes, currentEdges));
 
-  const addNode = useCallback(() => {
-    const model = createDefaultNodeModel(`Node ${nodes.length + 1}`, { x: 160 + nodes.length * 40, y: 120 + nodes.length * 30 });
-    setNodes((nds) => [...nds, {
-      id: model.id,
-      type: "domainNode",
-      position: model.position,
-      data: {
-        label: model.name,
-        description: model.description,
-        inputs: model.inputs,
-        outputs: model.outputs,
-        spaces: model.spaces,
-      },
-    }]);
-    setSelectedNodeId(model.id);
-  }, [nodes.length, setNodes]);
+      for (const change of changes) {
+        if (change.type === "remove") {
+          deleteEdge(change.id);
+        }
+      }
+    },
+    [deleteEdge]
+  );
 
-  const updateNode = useCallback((updatedNode: any) => {
-    setNodes((nds) => nds.map((node) => (node.id === updatedNode.id ? updatedNode : node)));
-  }, [setNodes]);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Delete" && event.key !== "Backspace") return;
 
-  const deleteNode = useCallback((id: string) => {
-    setNodes((nds) => nds.filter((node) => node.id !== id));
-    setEdges((eds) => eds.filter((edge) => edge.source !== id && edge.target !== id));
-    setSelectedNodeId((current) => (current === id ? null : current));
-  }, [setEdges, setNodes]);
+      if (selectedEdgeId) {
+        event.preventDefault();
+        deleteEdge(selectedEdgeId);
+      }
+    };
 
-  const updateEdge = useCallback((updatedEdge: any) => {
-  setEdges((eds) => eds.map((edge) => (edge.id === updatedEdge.id ? updatedEdge : edge)));
-}, [setEdges]);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [deleteEdge, selectedEdgeId]);
 
-  const deleteEdge = useCallback((id: string) => {
-  setEdges((eds) => eds.filter((edge) => edge.id !== id));
-  setSelectedEdgeId((current) => (current === id ? null : current));
-}, [setEdges]);
-
-  if (!isLoaded) {
-    return <div className="flex h-screen items-center justify-center bg-slate-50"><div className="text-sm text-muted-foreground">Loading graph...</div></div>;
+  if (!isLoaded || !graph || !view) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-slate-50">
+        <div className="text-sm text-muted-foreground">Loading graph...</div>
+      </div>
+    );
   }
 
   return (
@@ -610,10 +485,14 @@ const onConnect = useCallback(
         <Card className="col-span-8 rounded-3xl border shadow-sm">
           <CardContent className="flex items-center justify-between gap-4 p-4">
             <div>
-              <div className="flex items-center gap-2 text-sm font-medium"><FolderOpen className="h-4 w-4" /> Storage folder</div>
-              <div className="mt-1 text-xs text-muted-foreground break-all">{storageFolder}</div>
+              <div className="flex items-center gap-2 text-sm font-medium">
+                <FolderOpen className="h-4 w-4" /> Storage folder
+              </div>
+              <div className="mt-1 break-all text-xs text-muted-foreground">{storageFolder}</div>
             </div>
-            <div className="text-right text-sm text-muted-foreground">{savedGraphs.length} saved graph file(s)</div>
+            <div className="text-right text-sm text-muted-foreground">
+              {savedGraphs.length} saved graph file(s)
+            </div>
           </CardContent>
         </Card>
       </div>
@@ -623,31 +502,37 @@ const onConnect = useCallback(
           <CardHeader className="border-b pb-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0 flex-1">
-                <Input value={graphName} onChange={(e) => setGraphName(e.target.value)} className="max-w-sm text-base font-semibold" placeholder="Graph name" />
-                <div className="mt-1 text-sm text-muted-foreground">Desktop graph editor with local JSON file persistence.</div>
+                <Input
+                  value={graph.name}
+                  onChange={(event) => setGraphName(event.target.value)}
+                  className="max-w-sm text-base font-semibold"
+                  placeholder="Graph name"
+                />
+                <div className="mt-1 text-sm text-muted-foreground">
+                  Desktop graph editor with semantic graph storage and local view state.
+                </div>
               </div>
               <div className="flex gap-2">
-                <Button onClick={addNode} className="rounded-2xl"><Plus className="mr-1 h-4 w-4" /> Add node</Button>
-                <Button onClick={saveGraph} variant="outline" className="rounded-2xl" disabled={isSaving}><Save className="mr-1 h-4 w-4" /> {isSaving ? "Saving..." : "Save"}</Button>
+                <Button onClick={addNode} className="rounded-2xl">
+                  <Plus className="mr-1 h-4 w-4" /> Add node
+                </Button>
+                <Button onClick={saveGraph} variant="outline" className="rounded-2xl" disabled={isSaving}>
+                  <Save className="mr-1 h-4 w-4" /> {isSaving ? "Saving..." : "Save"}
+                </Button>
               </div>
             </div>
           </CardHeader>
           <CardContent className="relative h-[calc(100%-88px)] p-0">
             <ReactFlow
-              nodes={nodes}
-              edges={edges}
+              nodes={flowNodes}
+              edges={flowEdges}
               nodeTypes={nodeTypes}
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
               onConnect={onConnect}
-              onNodeClick={(_, node) => {
-                setSelectedNodeId(node.id);
-                setSelectedEdgeId(null);
-              }}
-              onEdgeClick={(_, edge) => {
-                setSelectedEdgeId(edge.id);
-                setSelectedNodeId(null);
-              }}
+              onNodeDragStop={onNodeDragStop}
+              onNodeClick={(_, node) => selectNode(node.id)}
+              onEdgeClick={(_, edge) => selectEdge(edge.id)}
               fitView
             >
               <Background />
@@ -658,21 +543,11 @@ const onConnect = useCallback(
         </Card>
 
         <Card className="col-span-4 rounded-3xl border shadow-sm">
-          <CardHeader className="border-b pb-4"><CardTitle className="text-xl">Inspector</CardTitle></CardHeader>
+          <CardHeader className="border-b pb-4">
+            <CardTitle className="text-xl">Inspector</CardTitle>
+          </CardHeader>
           <CardContent className="h-[calc(100%-88px)] p-0">
-            {selectedEdge ? (
-              <EdgeInspector
-                edge={selectedEdge}
-                onChangeEdge={updateEdge}
-                onDeleteEdge={deleteEdge}
-              />
-            ) : (
-              <Inspector
-                node={selectedNode}
-                onChangeNode={updateNode}
-                onDeleteNode={deleteNode}
-              />
-            )}
+            {selectedEdge ? <EdgeInspector edge={selectedEdge} /> : <NodeInspector node={selectedNode} />}
           </CardContent>
         </Card>
       </div>
