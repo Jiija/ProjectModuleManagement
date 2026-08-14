@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Idealis Graph Editor",
+  "productName": "Graph Editor",
   "version": "0.1.0",
-  "identifier": "com.idealis.graph-editor",
+  "identifier": "com.graph-editor",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:3000",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Idealis Graph Editor",
+        "title": "Graph Editor",
         "width": 1440,
         "height": 960,
         "resizable": true

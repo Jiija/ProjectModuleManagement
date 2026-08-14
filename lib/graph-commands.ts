@@ -1,41 +1,63 @@
-import type { EdgeModel, GraphModel, NodeModel, ResourceModel } from "./graph-model";
+import type { EdgeModel, ModuleModel, NodeModel, ResourceModel } from "./module-model";
 import type { GraphViewModel } from "./graph-view-model";
 
-export function updateGraphName(graph: GraphModel, name: string): GraphModel {
+// These are pure transformations over a module's implementation graph:
+// `updatedAt` means "last persisted" and is stamped by the repository on save,
+// not by the editing commands.
+
+export function updateModuleName(module: ModuleModel, name: string): ModuleModel {
+  return { ...module, name };
+}
+
+export function addNodeToGraph(module: ModuleModel, node: NodeModel): ModuleModel {
+  return { ...module, nodes: [...module.nodes, node] };
+}
+
+export function updateNodeInGraph(module: ModuleModel, updatedNode: NodeModel): ModuleModel {
   return {
-    ...graph,
-    name,
-    updatedAt: new Date().toISOString(),
+    ...module,
+    nodes: module.nodes.map((node) => (node.id === updatedNode.id ? updatedNode : node)),
   };
 }
 
-export function addNodeToGraph(graph: GraphModel, node: NodeModel): GraphModel {
+export function deleteNodeFromGraph(module: ModuleModel, nodeId: string): ModuleModel {
   return {
-    ...graph,
-    nodes: [...graph.nodes, node],
-    updatedAt: new Date().toISOString(),
+    ...module,
+    nodes: module.nodes.filter((node) => node.id !== nodeId),
+    edges: module.edges.filter(
+      (edge) => edge.sourceNodeId !== nodeId && edge.targetNodeId !== nodeId
+    ),
   };
 }
 
-export function updateNodeInGraph(graph: GraphModel, updatedNode: NodeModel): GraphModel {
-  return {
-    ...graph,
-    nodes: graph.nodes.map((node) => (node.id === updatedNode.id ? updatedNode : node)),
-    updatedAt: new Date().toISOString(),
-  };
-}
+/**
+ * Replaces a node's inputs or outputs and drops any edge that pointed at a
+ * resource which no longer exists, so deleting a resource cannot orphan edges.
+ */
+export function setNodeResources(
+  module: ModuleModel,
+  nodeId: string,
+  direction: "inputs" | "outputs",
+  resources: ResourceModel[]
+): ModuleModel {
+  const kept = new Set(resources.map((resource) => resource.id));
 
-export function deleteNodeFromGraph(graph: GraphModel, nodeId: string): GraphModel {
+  const isDangling = (edge: EdgeModel) =>
+    direction === "outputs"
+      ? edge.sourceNodeId === nodeId && !kept.has(edge.sourceResourceId)
+      : edge.targetNodeId === nodeId && !kept.has(edge.targetResourceId);
+
   return {
-    ...graph,
-    nodes: graph.nodes.filter((node) => node.id !== nodeId),
-    edges: graph.edges.filter((edge) => edge.sourceNodeId !== nodeId && edge.targetNodeId !== nodeId),
-    updatedAt: new Date().toISOString(),
+    ...module,
+    nodes: module.nodes.map((node) =>
+      node.id === nodeId ? { ...node, [direction]: resources } : node
+    ),
+    edges: module.edges.filter((edge) => !isDangling(edge)),
   };
 }
 
 export function connectResources(
-  graph: GraphModel,
+  module: ModuleModel,
   params: {
     id: string;
     sourceNodeId: string;
@@ -43,8 +65,8 @@ export function connectResources(
     sourceResourceId: string;
     targetResourceId: string;
   }
-): GraphModel {
-  const alreadyExists = graph.edges.some(
+): ModuleModel {
+  const alreadyExists = module.edges.some(
     (edge) =>
       edge.sourceNodeId === params.sourceNodeId &&
       edge.targetNodeId === params.targetNodeId &&
@@ -52,54 +74,25 @@ export function connectResources(
       edge.targetResourceId === params.targetResourceId
   );
 
-  if (alreadyExists) return graph;
+  if (alreadyExists) return module;
 
-  const edge: EdgeModel = {
-    ...params,
-    description: "",
-  };
+  const edge: EdgeModel = { ...params, description: "" };
 
-  return {
-    ...graph,
-    edges: [...graph.edges, edge],
-    updatedAt: new Date().toISOString(),
-  };
+  return { ...module, edges: [...module.edges, edge] };
 }
 
-export function deleteEdgeFromGraph(graph: GraphModel, edgeId: string): GraphModel {
-  return {
-    ...graph,
-    edges: graph.edges.filter((edge) => edge.id !== edgeId),
-    updatedAt: new Date().toISOString(),
-  };
+export function deleteEdgeFromGraph(module: ModuleModel, edgeId: string): ModuleModel {
+  return { ...module, edges: module.edges.filter((edge) => edge.id !== edgeId) };
 }
 
 export function updateEdgeDescription(
-  graph: GraphModel,
+  module: ModuleModel,
   edgeId: string,
   description: string
-): GraphModel {
+): ModuleModel {
   return {
-    ...graph,
-    edges: graph.edges.map((edge) =>
-      edge.id === edgeId ? { ...edge, description } : edge
-    ),
-    updatedAt: new Date().toISOString(),
-  };
-}
-
-export function updateResourceList(
-  graph: GraphModel,
-  nodeId: string,
-  direction: "inputs" | "outputs",
-  resources: ResourceModel[]
-): GraphModel {
-  return {
-    ...graph,
-    nodes: graph.nodes.map((node) =>
-      node.id === nodeId ? { ...node, [direction]: resources } : node
-    ),
-    updatedAt: new Date().toISOString(),
+    ...module,
+    edges: module.edges.map((edge) => (edge.id === edgeId ? { ...edge, description } : edge)),
   };
 }
 
@@ -112,31 +105,7 @@ export function updateNodePositionInView(
     ...view,
     nodeViews: {
       ...view.nodeViews,
-      [nodeId]: {
-        ...view.nodeViews[nodeId],
-        position,
-      },
+      [nodeId]: { ...view.nodeViews[nodeId], position },
     },
-    updatedAt: new Date().toISOString(),
-  };
-}
-
-export function removeNodeFromView(view: GraphViewModel, nodeId: string): GraphViewModel {
-  const { [nodeId]: _removed, ...nodeViews } = view.nodeViews;
-
-  return {
-    ...view,
-    nodeViews,
-    updatedAt: new Date().toISOString(),
-  };
-}
-
-export function removeEdgeFromView(view: GraphViewModel, edgeId: string): GraphViewModel {
-  const { [edgeId]: _removed, ...edgeViews } = view.edgeViews;
-
-  return {
-    ...view,
-    edgeViews,
-    updatedAt: new Date().toISOString(),
   };
 }

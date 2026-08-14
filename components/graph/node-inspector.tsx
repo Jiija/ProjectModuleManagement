@@ -1,0 +1,163 @@
+"use client";
+
+import { Boxes, CheckCircle2, FileText, GitBranch, ListTodo, Trash2 } from "lucide-react";
+
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Separator } from "@/components/ui/separator";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { ConfirmButton } from "@/components/graph/confirm-button";
+import { ResourceListEditor } from "@/components/graph/resource-list-editor";
+import type { NodeModel, SpaceKey } from "@/lib/module-model";
+import { useGraphStore } from "@/lib/graph-store";
+import { useDraft } from "@/lib/use-draft";
+
+function SpaceEditor({
+  value,
+  onCommit,
+}: {
+  value: string;
+  onCommit: (next: string) => void;
+}) {
+  const [draft, setDraft] = useDraft(value, onCommit);
+
+  return (
+    <Textarea
+      value={draft}
+      onChange={(event) => setDraft(event.target.value)}
+      className="min-h-[180px]"
+    />
+  );
+}
+
+const SPACE_TABS: Array<{
+  key: SpaceKey;
+  label: string;
+  title: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { key: "requirements", label: "Requirements", title: "Requirements", icon: FileText },
+  { key: "tasks", label: "Tasks", title: "Tasks", icon: ListTodo },
+  { key: "verification", label: "Verify", title: "Verification", icon: CheckCircle2 },
+  {
+    key: "stateTransitions",
+    label: "Transitions",
+    title: "State transitions",
+    icon: GitBranch,
+  },
+];
+
+export function NodeInspector({ node }: { node: NodeModel | null }) {
+  const updateNode = useGraphStore((state) => state.updateNode);
+  const setNodeResources = useGraphStore((state) => state.setNodeResources);
+  const deleteNode = useGraphStore((state) => state.deleteNode);
+
+  // Hooks must run unconditionally, so the drafts are bound before the guard.
+  const [name, setName] = useDraft(node?.name ?? "", (next) => {
+    if (node) updateNode({ ...node, name: next });
+  });
+  const [description, setDescription] = useDraft(node?.description ?? "", (next) => {
+    if (node) updateNode({ ...node, description: next });
+  });
+
+  if (!node) {
+    return (
+      <div className="flex h-full items-center justify-center p-6 text-center text-sm text-muted-foreground">
+        Select a node or edge to edit it.
+      </div>
+    );
+  }
+
+  const patchSpaces = (key: SpaceKey, value: string) => {
+    updateNode({ ...node, spaces: { ...node.spaces, [key]: value } });
+  };
+
+  return (
+    <ScrollArea className="h-full">
+      <div className="space-y-4 p-4">
+        <Card className="rounded-2xl">
+          <CardHeader className="pb-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <CardTitle className="text-base">Node inspector</CardTitle>
+                <div className="mt-1 text-sm text-muted-foreground">
+                  Edit the selected node and its spaces.
+                </div>
+              </div>
+              <ConfirmButton
+                variant="destructive"
+                size="sm"
+                onConfirm={() => deleteNode(node.id)}
+                confirmLabel="Delete node?"
+              >
+                <Trash2 className="mr-1 h-4 w-4" /> Delete
+              </ConfirmButton>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <Input
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder="Node title"
+            />
+            <Textarea
+              value={description}
+              onChange={(event) => setDescription(event.target.value)}
+              placeholder="Node description"
+              className="min-h-[100px]"
+            />
+          </CardContent>
+        </Card>
+
+        <Card className="rounded-2xl">
+          <CardContent className="p-4">
+            <Tabs defaultValue="requirements" className="w-full">
+              <TabsList className="grid w-full grid-cols-4">
+                {SPACE_TABS.map((tab) => (
+                  <TabsTrigger key={tab.key} value={tab.key}>
+                    {tab.label}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+              {SPACE_TABS.map((tab) => (
+                <TabsContent key={tab.key} value={tab.key} className="mt-4">
+                  <div className="mb-2 flex items-center gap-2 text-sm font-medium">
+                    <tab.icon className="h-4 w-4" /> {tab.title}
+                  </div>
+                  <SpaceEditor
+                    key={`${node.id}:${tab.key}`}
+                    value={node.spaces[tab.key]}
+                    onCommit={(next) => patchSpaces(tab.key, next)}
+                  />
+                </TabsContent>
+              ))}
+            </Tabs>
+          </CardContent>
+        </Card>
+
+        <Card className="rounded-2xl">
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Boxes className="h-4 w-4" /> Resources
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-5">
+            <ResourceListEditor
+              title="Inputs"
+              items={node.inputs}
+              onChange={(inputs) => setNodeResources(node.id, "inputs", inputs)}
+            />
+            <Separator />
+            <ResourceListEditor
+              title="Outputs"
+              items={node.outputs}
+              onChange={(outputs) => setNodeResources(node.id, "outputs", outputs)}
+            />
+          </CardContent>
+        </Card>
+      </div>
+    </ScrollArea>
+  );
+}

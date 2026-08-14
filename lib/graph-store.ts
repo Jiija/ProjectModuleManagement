@@ -3,52 +3,84 @@ import type { Connection } from "@xyflow/react";
 
 import {
   createDefaultNodeModel,
-  createSeedGraph,
+  createEmptyModule,
+  createSeedModule,
+  isValidModuleId,
   makeId,
-  type GraphModel,
-  type GraphSummary,
+  type ModuleModel,
+  type ModuleSummary,
   type NodeModel,
-} from "./graph-model";
-import type { GraphViewModel } from "./graph-view-model";
-import { createDefaultGraphView } from "./graph-view-model";
-import { TauriGraphRepository } from "./tauri-graph-repository";
-import { LocalStorageGraphViewRepository } from "./local-storage-graph-view-repository";
+  type ResourceModel,
+} from "./module-model";
+import { emptyGraphView, reconcileView, type GraphViewModel } from "./graph-view-model";
+import { createGraphViewRepository, createModuleRepository } from "./repositories";
+import { readLastModuleId, writeLastModuleId } from "./preferences";
 import {
   addNodeToGraph,
   connectResources,
   deleteEdgeFromGraph,
   deleteNodeFromGraph,
-  removeEdgeFromView,
-  removeNodeFromView,
+  setNodeResources,
   updateEdgeDescription,
-  updateGraphName,
+  updateModuleName,
   updateNodeInGraph,
   updateNodePositionInView,
 } from "./graph-commands";
 
-const graphRepository = new TauriGraphRepository();
-const viewRepository = new LocalStorageGraphViewRepository();
+const moduleRepository = createModuleRepository();
+const viewRepository = createGraphViewRepository();
+
+const HISTORY_LIMIT = 100;
+/** Successive edits to the same field collapse into one undo step. */
+const HISTORY_MERGE_WINDOW_MS = 1500;
+
+/** Guards against React running the bootstrap effect twice in development. */
+let initializePromise: Promise<void> | null = null;
+
+type Snapshot = {
+  module: ModuleModel;
+  view: GraphViewModel | null;
+};
 
 type GraphStore = {
-  graph: GraphModel | null;
+  module: ModuleModel | null;
   view: GraphViewModel | null;
   storageFolder: string;
-  savedGraphs: GraphSummary[];
+  modules: ModuleSummary[];
+  canRevealStorageFolder: boolean;
   isLoaded: boolean;
   isSaving: boolean;
+  isDirty: boolean;
+  revision: number;
+  lastSavedAt: string | null;
+  error: string | null;
   selectedNodeId: string | null;
   selectedEdgeId: string | null;
+  past: Snapshot[];
+  future: Snapshot[];
+  historyMergeKey: string | null;
+  historyMergedAt: number;
 
-  loadGraph: (graphId: string) => Promise<void>;
-  saveGraph: () => Promise<void>;
-  refreshGraphs: () => Promise<void>;
+  initialize: () => Promise<void>;
+  openModule: (moduleId: string) => Promise<void>;
+  createModule: (name?: string) => Promise<void>;
+  removeModule: (moduleId: string) => Promise<void>;
+  saveModule: () => Promise<void>;
+  refreshModules: () => Promise<void>;
+  revealStorageFolder: () => Promise<void>;
+  dismissError: () => void;
 
   selectNode: (nodeId: string | null) => void;
   selectEdge: (edgeId: string | null) => void;
 
-  setGraphName: (name: string) => void;
+  setModuleName: (name: string) => void;
   addNode: () => void;
   updateNode: (node: NodeModel) => void;
+  setNodeResources: (
+    nodeId: string,
+    direction: "inputs" | "outputs",
+    resources: ResourceModel[]
+  ) => void;
   deleteNode: (nodeId: string) => void;
 
   connectFromHandles: (params: Connection) => void;
@@ -56,169 +88,365 @@ type GraphStore = {
   setEdgeDescription: (edgeId: string, description: string) => void;
 
   updateNodePosition: (nodeId: string, position: { x: number; y: number }) => void;
+
+  undo: () => void;
+  redo: () => void;
 };
 
-export const useGraphStore = create<GraphStore>((set, get) => ({
-  graph: null,
-  view: null,
-  storageFolder: "",
-  savedGraphs: [],
-  isLoaded: false,
-  isSaving: false,
-  selectedNodeId: null,
-  selectedEdgeId: null,
+const toMessage = (error: unknown) =>
+  error instanceof Error ? error.message : String(error);
 
-  loadGraph: async (graphId) => {
-    const folder = await graphRepository.getStorageFolder();
-    const loadedGraph = await graphRepository.loadGraph(graphId);
-    const graph = loadedGraph ?? createSeedGraph();
+/**
+ * The single seam every mutation goes through: reconciles the view against the
+ * new module, drops selection that no longer resolves, records history, and
+ * marks the document dirty for autosave.
+ */
+function commit(state: GraphStore, next: Snapshot, mergeKey?: string): Partial<GraphStore> {
+  const now = Date.now();
+  const canMerge =
+    mergeKey !== undefined &&
+    state.historyMergeKey === mergeKey &&
+    now - state.historyMergedAt < HISTORY_MERGE_WINDOW_MS;
 
-    if (!loadedGraph) {
-      await graphRepository.saveGraph(graph);
-    }
+  const past =
+    state.module && !canMerge
+      ? [...state.past, { module: state.module, view: state.view }].slice(-HISTORY_LIMIT)
+      : state.past;
 
-    const loadedView = await viewRepository.loadView(graph.id);
-    const view = loadedView ?? createDefaultGraphView(graph);
+  return {
+    module: next.module,
+    view: next.view ? reconcileView(next.module, next.view) : null,
+    past,
+    future: [],
+    selectedNodeId: next.module.nodes.some((node) => node.id === state.selectedNodeId)
+      ? state.selectedNodeId
+      : null,
+    selectedEdgeId: next.module.edges.some((edge) => edge.id === state.selectedEdgeId)
+      ? state.selectedEdgeId
+      : null,
+    isDirty: true,
+    revision: state.revision + 1,
+    historyMergeKey: mergeKey ?? null,
+    historyMergedAt: now,
+  };
+}
 
-    if (!loadedView) {
-      await viewRepository.saveView(view);
-    }
-
-    set({
-      graph,
-      view,
-      storageFolder: folder,
-      selectedNodeId: graph.nodes[0]?.id ?? null,
-      selectedEdgeId: null,
-      isLoaded: true,
+export const useGraphStore = create<GraphStore>((set, get) => {
+  /** Wraps a pure graph command so actions stay one-liners. */
+  const mutate = (
+    transform: (module: ModuleModel, view: GraphViewModel) => Snapshot,
+    mergeKey?: string
+  ) =>
+    set((state) => {
+      if (!state.module || !state.view) return state;
+      return commit(state, transform(state.module, state.view), mergeKey);
     });
 
-    await get().refreshGraphs();
-  },
+  return {
+    module: null,
+    view: null,
+    storageFolder: "",
+    modules: [],
+    canRevealStorageFolder: false,
+    isLoaded: false,
+    isSaving: false,
+    isDirty: false,
+    revision: 0,
+    lastSavedAt: null,
+    error: null,
+    selectedNodeId: null,
+    selectedEdgeId: null,
+    past: [],
+    future: [],
+    historyMergeKey: null,
+    historyMergedAt: 0,
 
-  saveGraph: async () => {
-    const { graph, view } = get();
-    if (!graph || !view) return;
+    initialize: async () => {
+      initializePromise ??= (async () => {
+        try {
+          const [folder, modules] = await Promise.all([
+            moduleRepository.getStorageFolder(),
+            moduleRepository.listModules(),
+          ]);
 
-    set({ isSaving: true });
-    try {
-      await graphRepository.saveGraph({
-        ...graph,
-        updatedAt: new Date().toISOString(),
-      });
-      await viewRepository.saveView({
-        ...view,
-        updatedAt: new Date().toISOString(),
-      });
-      await get().refreshGraphs();
-    } finally {
-      set({ isSaving: false });
-    }
-  },
+          set({
+            storageFolder: folder,
+            modules,
+            canRevealStorageFolder: typeof moduleRepository.revealStorageFolder === "function",
+          });
 
-  refreshGraphs: async () => {
-    const savedGraphs = await graphRepository.listGraphs?.();
-    set({ savedGraphs: savedGraphs ?? [] });
-  },
+          const preferredId = readLastModuleId();
+          const moduleId =
+            (preferredId && modules.some((summary) => summary.id === preferredId)
+              ? preferredId
+              : modules[0]?.id) ?? "main";
 
-  selectNode: (nodeId) =>
-    set({
-      selectedNodeId: nodeId,
-      selectedEdgeId: null,
-    }),
+          await get().openModule(moduleId);
+        } catch (error) {
+          set({ error: toMessage(error), isLoaded: true });
+        }
+      })();
 
-  selectEdge: (edgeId) =>
-    set({
-      selectedEdgeId: edgeId,
-      selectedNodeId: null,
-    }),
+      return initializePromise;
+    },
 
-  setGraphName: (name) =>
-    set((state) => {
-      if (!state.graph) return state;
-      return { graph: updateGraphName(state.graph, name) };
-    }),
+    openModule: async (moduleId) => {
+      // Switching modules must not discard edits the autosave timer has not
+      // flushed yet.
+      const current = get();
+      if (current.module && current.isDirty && current.module.id !== moduleId) {
+        await current.saveModule();
+      }
 
-  addNode: () =>
-    set((state) => {
-      if (!state.graph || !state.view) return state;
+      try {
+        const loaded = await moduleRepository.loadModule(moduleId);
+        const nextModule = loaded ?? createSeedModule(isValidModuleId(moduleId) ? moduleId : "main");
 
-      const node = createDefaultNodeModel(`Node ${state.graph.nodes.length + 1}`);
-      const position = {
-        x: 160 + state.graph.nodes.length * 40,
-        y: 120 + state.graph.nodes.length * 30,
-      };
+        if (!loaded) {
+          await moduleRepository.saveModule(nextModule);
+        }
 
-      return {
-        graph: addNodeToGraph(state.graph, node),
-        view: updateNodePositionInView(state.view, node.id, position),
-        selectedNodeId: node.id,
-        selectedEdgeId: null,
-      };
-    }),
+        const loadedView = await viewRepository.loadView(nextModule.id);
+        const view = reconcileView(nextModule, loadedView ?? emptyGraphView(nextModule.id));
 
-  updateNode: (node) =>
-    set((state) => {
-      if (!state.graph) return state;
-      return { graph: updateNodeInGraph(state.graph, node) };
-    }),
+        if (view !== loadedView) {
+          await viewRepository.saveView(view);
+        }
 
-  deleteNode: (nodeId) =>
-    set((state) => {
-      if (!state.graph || !state.view) return state;
+        writeLastModuleId(nextModule.id);
 
-      return {
-        graph: deleteNodeFromGraph(state.graph, nodeId),
-        view: removeNodeFromView(state.view, nodeId),
-        selectedNodeId: state.selectedNodeId === nodeId ? null : state.selectedNodeId,
-      };
-    }),
+        set({
+          module: nextModule,
+          view,
+          selectedNodeId: nextModule.nodes[0]?.id ?? null,
+          selectedEdgeId: null,
+          isLoaded: true,
+          isDirty: false,
+          lastSavedAt: nextModule.updatedAt,
+          error: null,
+          past: [],
+          future: [],
+          historyMergeKey: null,
+        });
 
-  connectFromHandles: (params) =>
-    set((state) => {
-      if (!state.graph) return state;
-      if (!params.source || !params.target || params.source === params.target) return state;
+        await get().refreshModules();
+      } catch (error) {
+        set({ error: toMessage(error), isLoaded: true });
+      }
+    },
 
-      const sourceHandle = String(params.sourceHandle ?? "");
-      const targetHandle = String(params.targetHandle ?? "");
+    createModule: async (name = "Untitled module") => {
+      try {
+        const nextModule = createEmptyModule(name);
+        await moduleRepository.saveModule(nextModule);
+        await get().openModule(nextModule.id);
+      } catch (error) {
+        set({ error: toMessage(error) });
+      }
+    },
 
-      if (!sourceHandle.startsWith("out:")) return state;
-      if (!targetHandle.startsWith("in:")) return state;
+    removeModule: async (moduleId) => {
+      try {
+        await moduleRepository.deleteModule(moduleId);
+        await viewRepository.deleteView(moduleId);
 
-      const sourceResourceId = sourceHandle.replace(/^out:/, "");
-      const targetResourceId = targetHandle.replace(/^in:/, "");
+        const remaining = await moduleRepository.listModules();
+        set({ modules: remaining });
 
-      return {
-        graph: connectResources(state.graph, {
-          id: `e-${params.source}-${params.target}-${sourceResourceId}-${targetResourceId}-${makeId()}`,
+        if (get().module?.id !== moduleId) return;
+
+        // Drop pending edits for the deleted module, or opening the next one
+        // would flush them and write the file straight back.
+        set({ isDirty: false });
+
+        if (remaining.length > 0) {
+          await get().openModule(remaining[0].id);
+        } else {
+          await get().createModule("Main module");
+        }
+      } catch (error) {
+        set({ error: toMessage(error) });
+      }
+    },
+
+    saveModule: async () => {
+      const { module: current, view, isSaving } = get();
+      if (!current || !view || isSaving) return;
+
+      const revisionAtStart = get().revision;
+      set({ isSaving: true, error: null });
+
+      try {
+        const updatedAt = new Date().toISOString();
+        await moduleRepository.saveModule({ ...current, updatedAt });
+        await viewRepository.saveView({ ...view, updatedAt });
+
+        set((state) => ({
+          isDirty: state.revision !== revisionAtStart,
+          lastSavedAt: updatedAt,
+        }));
+
+        await get().refreshModules();
+      } catch (error) {
+        set({ error: toMessage(error) });
+      } finally {
+        set({ isSaving: false });
+      }
+    },
+
+    refreshModules: async () => {
+      try {
+        set({ modules: await moduleRepository.listModules() });
+      } catch (error) {
+        set({ error: toMessage(error) });
+      }
+    },
+
+    revealStorageFolder: async () => {
+      try {
+        await moduleRepository.revealStorageFolder?.();
+      } catch (error) {
+        set({ error: toMessage(error) });
+      }
+    },
+
+    dismissError: () => set({ error: null }),
+
+    selectNode: (nodeId) => set({ selectedNodeId: nodeId, selectedEdgeId: null }),
+
+    selectEdge: (edgeId) => set({ selectedEdgeId: edgeId, selectedNodeId: null }),
+
+    setModuleName: (name) =>
+      mutate(
+        (current, view) => ({ module: updateModuleName(current, name), view }),
+        "module:name"
+      ),
+
+    addNode: () =>
+      set((state) => {
+        if (!state.module || !state.view) return state;
+
+        const node = createDefaultNodeModel(`Node ${state.module.nodes.length + 1}`);
+        const position = {
+          x: 160 + state.module.nodes.length * 40,
+          y: 120 + state.module.nodes.length * 30,
+        };
+
+        return {
+          ...commit(state, {
+            module: addNodeToGraph(state.module, node),
+            view: updateNodePositionInView(state.view, node.id, position),
+          }),
+          selectedNodeId: node.id,
+          selectedEdgeId: null,
+        };
+      }),
+
+    updateNode: (node) =>
+      mutate(
+        (current, view) => ({ module: updateNodeInGraph(current, node), view }),
+        `node:${node.id}`
+      ),
+
+    setNodeResources: (nodeId, direction, resources) =>
+      mutate(
+        (current, view) => ({
+          module: setNodeResources(current, nodeId, direction, resources),
+          view,
+        }),
+        `node:${nodeId}:${direction}`
+      ),
+
+    deleteNode: (nodeId) =>
+      mutate((current, view) => ({ module: deleteNodeFromGraph(current, nodeId), view })),
+
+    connectFromHandles: (params) =>
+      set((state) => {
+        if (!state.module || !state.view) return state;
+        if (!params.source || !params.target || params.source === params.target) return state;
+
+        const sourceHandle = String(params.sourceHandle ?? "");
+        const targetHandle = String(params.targetHandle ?? "");
+
+        if (!sourceHandle.startsWith("out:")) return state;
+        if (!targetHandle.startsWith("in:")) return state;
+
+        const nextModule = connectResources(state.module, {
+          id: makeId(),
           sourceNodeId: params.source,
           targetNodeId: params.target,
-          sourceResourceId,
-          targetResourceId,
+          sourceResourceId: sourceHandle.slice("out:".length),
+          targetResourceId: targetHandle.slice("in:".length),
+        });
+
+        if (nextModule === state.module) return state;
+
+        return commit(state, { module: nextModule, view: state.view });
+      }),
+
+    deleteEdge: (edgeId) =>
+      mutate((current, view) => ({ module: deleteEdgeFromGraph(current, edgeId), view })),
+
+    setEdgeDescription: (edgeId, description) =>
+      mutate(
+        (current, view) => ({ module: updateEdgeDescription(current, edgeId, description), view }),
+        `edge:${edgeId}:description`
+      ),
+
+    updateNodePosition: (nodeId, position) =>
+      mutate(
+        (current, view) => ({
+          module: current,
+          view: updateNodePositionInView(view, nodeId, position),
         }),
-      };
-    }),
+        `node:${nodeId}:position`
+      ),
 
-  deleteEdge: (edgeId) =>
-    set((state) => {
-      if (!state.graph || !state.view) return state;
+    undo: () =>
+      set((state) => {
+        const previous = state.past.at(-1);
+        if (!previous || !state.module) return state;
 
-      return {
-        graph: deleteEdgeFromGraph(state.graph, edgeId),
-        view: removeEdgeFromView(state.view, edgeId),
-        selectedEdgeId: state.selectedEdgeId === edgeId ? null : state.selectedEdgeId,
-      };
-    }),
+        return {
+          module: previous.module,
+          view: previous.view,
+          past: state.past.slice(0, -1),
+          future: [{ module: state.module, view: state.view }, ...state.future].slice(
+            0,
+            HISTORY_LIMIT
+          ),
+          selectedNodeId: previous.module.nodes.some((node) => node.id === state.selectedNodeId)
+            ? state.selectedNodeId
+            : null,
+          selectedEdgeId: previous.module.edges.some((edge) => edge.id === state.selectedEdgeId)
+            ? state.selectedEdgeId
+            : null,
+          isDirty: true,
+          revision: state.revision + 1,
+          historyMergeKey: null,
+        };
+      }),
 
-  setEdgeDescription: (edgeId, description) =>
-    set((state) => {
-      if (!state.graph) return state;
-      return { graph: updateEdgeDescription(state.graph, edgeId, description) };
-    }),
+    redo: () =>
+      set((state) => {
+        const next = state.future[0];
+        if (!next || !state.module) return state;
 
-  updateNodePosition: (nodeId, position) =>
-    set((state) => {
-      if (!state.view) return state;
-      return { view: updateNodePositionInView(state.view, nodeId, position) };
-    }),
-}));
+        return {
+          module: next.module,
+          view: next.view,
+          past: [...state.past, { module: state.module, view: state.view }].slice(-HISTORY_LIMIT),
+          future: state.future.slice(1),
+          selectedNodeId: next.module.nodes.some((node) => node.id === state.selectedNodeId)
+            ? state.selectedNodeId
+            : null,
+          selectedEdgeId: next.module.edges.some((edge) => edge.id === state.selectedEdgeId)
+            ? state.selectedEdgeId
+            : null,
+          isDirty: true,
+          revision: state.revision + 1,
+          historyMergeKey: null,
+        };
+      }),
+  };
+});

@@ -1,36 +1,106 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Graph Editor
 
-## Getting Started
+A local-first desktop editor for a database of **modules**. A module is a stored
+document: a *signature* (its named input and output **resources**) plus the graph
+describing its inner operation. Each node in that graph is a *usage* — it
+declares the interface it requires and may **bind** to another module that
+satisfies it, which is how graphs nest.
 
-First, run the development server:
+Every node also carries four free-text **spaces** — requirements, tasks,
+verification, and state transitions — which exist to be rolled up across the
+module hierarchy into operational workflows.
+
+Built with Tauri 2 (Rust) around a Next.js 16 / React 19 frontend using
+React Flow, Zustand, Tailwind, and shadcn/ui.
+
+## Running it
+
+The app is a desktop shell, so this is the entry point you want:
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+npm run tauri dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+`npm run dev` also works and starts the frontend on its own at
+<http://localhost:3000>. In that mode there is no Rust backend, so modules are
+kept in `localStorage` instead of files — useful for UI work, not for real data.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+| Command | What it does |
+| --- | --- |
+| `npm run tauri dev` | Full desktop app with file-backed storage |
+| `npm run dev` | Frontend only, modules in `localStorage` |
+| `npm run tauri build` | Bundle the desktop app |
+| `npm test` | Vitest suite for the pure model layer |
+| `npm run lint` | ESLint |
+| `cargo test` (in `src-tauri/`) | Rust unit tests |
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## How storage works
 
-## Learn More
+A module and its **view state** are stored separately, because they change for
+different reasons and belong to different owners.
 
-To learn more about Next.js, take a look at the following resources:
+- **Module** (signature, nodes, resources, edges, bindings, spaces) —
+  pretty-printed JSON in the app data directory under `graphs/<id>.json`, written
+  by Rust. Saves are write-then-rename so an interrupted save cannot truncate an
+  existing file. The header card in the app shows the exact folder.
+- **View** (node positions) — `localStorage`, keyed by module id. Layout is
+  therefore per-machine and does not travel with the module file.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Because the two can drift, `reconcileView` runs on load and after every
+mutation: it gives every node a position, drops entries for nodes and edges that
+no longer exist, and returns the original object when nothing needed fixing.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+Module ids become file names, so the Rust side accepts only
+`[A-Za-z0-9_-]{1,128}`. Beyond that id, **Rust treats a module as opaque JSON**:
+the schema lives in TypeScript, so adding a field cannot be silently dropped on
+the next save. Every document read from disk passes through `normalizeModule`,
+which fills defaults and upgrades older schema versions.
 
-## Deploy on Vercel
+## Editing model
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+Everything that changes a module goes through a pure command in
+`lib/graph-commands.ts` and lands in the store through a single `commit` seam,
+which reconciles the view, clears selection that no longer resolves, records
+undo history, and marks the document dirty. `updatedAt` means "last persisted"
+and is stamped only on save.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Saving is automatic about a second after you stop typing, and `Ctrl/Cmd+S`
+forces it. Text inputs keep a local draft and commit on a pause, so typing does
+not rebuild the canvas on every keystroke, and one burst of typing is one undo
+step.
+
+### Keyboard
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl/Cmd+S` | Save now |
+| `Ctrl/Cmd+Z` | Undo |
+| `Ctrl/Cmd+Shift+Z` or `Ctrl+Y` | Redo |
+| `Delete` / `Backspace` | Delete the selected node or edge (ignored while typing) |
+
+## Layout
+
+```
+app/page.tsx              Layout plus React Flow wiring
+components/graph/         Canvas node, inspectors, module picker, overlays
+components/ui/            shadcn primitives
+lib/module-model.ts       Module, usage, and binding types; repository interface
+lib/module-normalize.ts   Turns stored JSON into a valid module
+lib/graph-commands.ts     Pure transformations of a module's implementation
+lib/graph-selectors.ts    Lookups and edge display
+lib/graph-validation.ts   Structural checks surfaced in the canvas overlay
+lib/graph-view-model.ts   View state and reconciliation
+lib/graph-store.ts        Zustand store, history, persistence orchestration
+lib/repositories.ts       Picks the Tauri or browser backend at runtime
+src-tauri/src/lib.rs      File storage commands
+docs/                     The implementation plan for the module system
+```
+
+## Not built yet
+
+`NodeBinding` and `NodeKind` exist in the model but nothing writes them: there is
+no binding UI, no boundary-node mirroring of a module's signature, no drill-down
+navigation, and no space aggregation or HTML export. Resource `contracts` exist
+with no UI and no compatibility checking between connected resources. See
+`docs/plan-modules-and-aggregation.md` for the sequence that fills these in.

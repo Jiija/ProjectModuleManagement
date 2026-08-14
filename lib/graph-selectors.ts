@@ -1,35 +1,60 @@
-import type { EdgeModel, GraphModel, ResourceModel } from "./graph-model";
+import type { EdgeModel, ModuleModel, ResourceModel } from "./module-model";
 
-export function findNode(graph: GraphModel, nodeId: string) {
-  return graph.nodes.find((node) => node.id === nodeId) ?? null;
+export function findNode(module: ModuleModel, nodeId: string) {
+  return module.nodes.find((node) => node.id === nodeId) ?? null;
+}
+
+export function findEdge(module: ModuleModel, edgeId: string) {
+  return module.edges.find((edge) => edge.id === edgeId) ?? null;
 }
 
 export function findInputResource(
-  graph: GraphModel,
+  module: ModuleModel,
   nodeId: string,
   resourceId: string
 ): ResourceModel | null {
-  return findNode(graph, nodeId)?.inputs.find((resource) => resource.id === resourceId) ?? null;
+  return findNode(module, nodeId)?.inputs.find((resource) => resource.id === resourceId) ?? null;
 }
 
 export function findOutputResource(
-  graph: GraphModel,
+  module: ModuleModel,
   nodeId: string,
   resourceId: string
 ): ResourceModel | null {
-  return findNode(graph, nodeId)?.outputs.find((resource) => resource.id === resourceId) ?? null;
+  return findNode(module, nodeId)?.outputs.find((resource) => resource.id === resourceId) ?? null;
 }
 
-export function getEdgeDisplay(graph: GraphModel, edge: EdgeModel) {
-  const sourceResource = findOutputResource(graph, edge.sourceNodeId, edge.sourceResourceId);
-  const targetResource = findInputResource(graph, edge.targetNodeId, edge.targetResourceId);
+export type EdgeDisplay = {
+  sourceNodeName: string;
+  targetNodeName: string;
+  sourceResourceName: string;
+  targetResourceName: string;
+  isResolved: boolean;
+  label: string;
+  detailedLabel: string;
+};
 
-  const sourceResourceName = sourceResource?.name ?? "Unknown output";
-  const targetResourceName = targetResource?.name ?? "Unknown input";
+const nameOr = (name: string | undefined, fallback: string) =>
+  name && name.trim().length > 0 ? name : fallback;
+
+export function getEdgeDisplay(module: ModuleModel, edge: EdgeModel): EdgeDisplay {
+  const sourceNode = findNode(module, edge.sourceNodeId);
+  const targetNode = findNode(module, edge.targetNodeId);
+  const sourceResource = findOutputResource(module, edge.sourceNodeId, edge.sourceResourceId);
+  const targetResource = findInputResource(module, edge.targetNodeId, edge.targetResourceId);
+
+  const sourceNodeName = nameOr(sourceNode?.name, "Unknown node");
+  const targetNodeName = nameOr(targetNode?.name, "Unknown node");
+  const sourceResourceName = nameOr(sourceResource?.name, "Unknown output");
+  const targetResourceName = nameOr(targetResource?.name, "Unknown input");
 
   return {
+    sourceNodeName,
+    targetNodeName,
     sourceResourceName,
     targetResourceName,
+    isResolved: Boolean(sourceNode && targetNode && sourceResource && targetResource),
     label: `${sourceResourceName} → ${targetResourceName}`,
+    detailedLabel: `${sourceNodeName} · ${sourceResourceName} → ${targetNodeName} · ${targetResourceName}`,
   };
 }
