@@ -11,7 +11,7 @@ Audience: an agent implementing this without access to the design conversation.
 | 2 — Boundary nodes mirror the signature | done |
 | 3 — Module index | done |
 | 4 — Binding and the library | done |
-| 5 — Contexts and navigation | not started |
+| 5 — Projects, contexts, and navigation | done |
 | 6 — Aggregation | not started |
 | 7 — HTML export | not started |
 | 8 — Shared-editing safety | not started |
@@ -341,6 +341,15 @@ Acceptance:
 - Opening a submodule as a project makes it the root crumb, with no ancestry
   above it, and leaves the model byte-identical.
 - Switching modules flushes unsaved edits; opening a space does not.
+
+As built, two deviations:
+- **Viewport is per module, not per context.** It lives on `GraphViewModel`, so a
+  graph looks the same however you reached it, while selection is remembered per
+  `contextKey`. A viewport is a property of a graph; a selection is a property of
+  a visit.
+- **No back/forward stack.** The breadcrumb plus one remembered context per
+  project covered every case that came up, and a linear history over two axes
+  needs a use it could not yet justify. Add it when something wants it.
 
 ## Phase 6 — Aggregation
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { FilePlus2, Link2Off, Puzzle } from "lucide-react";
+import { CornerDownRight, ExternalLink, FilePlus2, Link2Off, Puzzle } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -18,6 +18,8 @@ export function BindingPanel({ node }: { node: NodeModel }) {
   const library = useGraphStore((state) => state.library);
   const unbindNode = useGraphStore((state) => state.unbindNode);
   const createModuleFromNode = useGraphStore((state) => state.createModuleFromNode);
+  const drillIntoNode = useGraphStore((state) => state.drillIntoNode);
+  const openProject = useGraphStore((state) => state.openProject);
   const [isChoosing, setIsChoosing] = useState(false);
 
   const bound = node.binding
@@ -40,6 +42,22 @@ export function BindingPanel({ node }: { node: NodeModel }) {
       </CardHeader>
       <CardContent className="space-y-3">
         <div className="flex flex-wrap gap-2">
+          {node.binding && (
+            <>
+              <Button size="sm" onClick={() => void drillIntoNode(node.id)}>
+                <CornerDownRight className="mr-1 h-4 w-4" /> Open inside
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void openProject(node.binding!.moduleId)}
+                title="Make this module its own project, with no ancestry above it"
+              >
+                <ExternalLink className="mr-1 h-4 w-4" /> Open as project
+              </Button>
+            </>
+          )}
+
           <Button size="sm" variant="outline" onClick={() => setIsChoosing((open) => !open)}>
             {isChoosing ? "Hide candidates" : node.binding ? "Rebind" : "Choose module"}
           </Button>

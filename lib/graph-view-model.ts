@@ -4,6 +4,8 @@ export type NodeViewModel = {
   position: { x: number; y: number };
 };
 
+export type ViewportModel = { x: number; y: number; zoom: number };
+
 // No per-edge view properties yet. Add them here (for example a `bend` control
 // point) when you introduce custom edge routing.
 export type EdgeViewModel = Record<string, never>;
@@ -13,6 +15,8 @@ export type GraphViewModel = {
   graphId: string;
   nodeViews: Record<string, NodeViewModel>;
   edgeViews: Record<string, EdgeViewModel>;
+  /** Restored on return, so drilling out and back does not lose your place. */
+  viewport?: ViewportModel;
   updatedAt: string;
 };
 

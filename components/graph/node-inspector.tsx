@@ -1,7 +1,8 @@
 "use client";
 
-import { Boxes, CheckCircle2, FileText, GitBranch, ListTodo, Trash2 } from "lucide-react";
+import { Boxes, Maximize2, Trash2 } from "lucide-react";
 
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -12,18 +13,13 @@ import { BindingPanel } from "@/components/graph/binding-panel";
 import { ConfirmButton } from "@/components/graph/confirm-button";
 import { ResourceListEditor } from "@/components/graph/resource-list-editor";
 import { SignatureEditor } from "@/components/graph/signature-editor";
+import { SPACE_TABS } from "@/components/graph/space-meta";
 import { BOUNDARY_LABELS } from "@/lib/module-boundary";
 import { isBoundaryNode, type NodeModel, type SpaceKey } from "@/lib/module-model";
 import { useGraphStore } from "@/lib/graph-store";
 import { useDraft } from "@/lib/use-draft";
 
-function SpaceEditor({
-  value,
-  onCommit,
-}: {
-  value: string;
-  onCommit: (next: string) => void;
-}) {
+function SpaceEditor({ value, onCommit }: { value: string; onCommit: (next: string) => void }) {
   const [draft, setDraft] = useDraft(value, onCommit);
 
   return (
@@ -35,27 +31,11 @@ function SpaceEditor({
   );
 }
 
-const SPACE_TABS: Array<{
-  key: SpaceKey;
-  label: string;
-  title: string;
-  icon: React.ComponentType<{ className?: string }>;
-}> = [
-  { key: "requirements", label: "Requirements", title: "Requirements", icon: FileText },
-  { key: "tasks", label: "Tasks", title: "Tasks", icon: ListTodo },
-  { key: "verification", label: "Verify", title: "Verification", icon: CheckCircle2 },
-  {
-    key: "stateTransitions",
-    label: "Transitions",
-    title: "State transitions",
-    icon: GitBranch,
-  },
-];
-
 export function NodeInspector({ node }: { node: NodeModel | null }) {
   const updateNode = useGraphStore((state) => state.updateNode);
   const setNodeResources = useGraphStore((state) => state.setNodeResources);
   const deleteNode = useGraphStore((state) => state.deleteNode);
+  const focusOn = useGraphStore((state) => state.focusOn);
 
   // Hooks must run unconditionally, so the drafts are bound before the guard.
   const [name, setName] = useDraft(node?.name ?? "", (next) => {
@@ -156,8 +136,20 @@ export function NodeInspector({ node }: { node: NodeModel | null }) {
               </TabsList>
               {SPACE_TABS.map((tab) => (
                 <TabsContent key={tab.key} value={tab.key} className="mt-4">
-                  <div className="mb-2 flex items-center gap-2 text-sm font-medium">
-                    <tab.icon className="h-4 w-4" /> {tab.title}
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-medium">
+                      <tab.icon className="h-4 w-4" /> {tab.title}
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      title="Open as a full surface"
+                      onClick={() =>
+                        void focusOn({ kind: "space", nodeId: node.id, space: tab.key })
+                      }
+                    >
+                      <Maximize2 className="h-3.5 w-3.5" />
+                    </Button>
                   </div>
                   <SpaceEditor
                     key={`${node.id}:${tab.key}`}

@@ -15,10 +15,30 @@ import {
 } from "./module-model";
 import { closureFrom, wouldCreateCycle, type ModuleClosure } from "./module-index";
 import { identityMapping, type PortMapping } from "./signature";
-import { emptyGraphView, reconcileView, type GraphViewModel } from "./graph-view-model";
+import {
+  emptyGraphView,
+  reconcileView,
+  type GraphViewModel,
+  type ViewportModel,
+} from "./graph-view-model";
 import { reconcileBoundary } from "./module-boundary";
+import {
+  contextKey,
+  createContext,
+  currentModuleId,
+  pushFrame,
+  setFocus,
+  truncate,
+  type Context,
+  type Focus,
+} from "./context";
 import { createGraphViewRepository, createModuleRepository } from "./repositories";
-import { readLastModuleId, writeLastModuleId } from "./preferences";
+import {
+  readActiveProjectId,
+  readLastModuleId,
+  writeActiveProjectId,
+  writeLastModuleId,
+} from "./preferences";
 import {
   addNodeToGraph,
   connectResources,
@@ -47,9 +67,20 @@ type Snapshot = {
   view: GraphViewModel | null;
 };
 
+type Selection = {
+  nodeId: string | null;
+  edgeId: string | null;
+};
+
 type GraphStore = {
   module: ModuleModel | null;
   view: GraphViewModel | null;
+  /** Which module is the root of the drill-down; null means browsing. */
+  activeProject: string | null;
+  /** Remembered navigation per project, so switching back returns you to it. */
+  contexts: Record<string, Context>;
+  /** Remembered selection per context key. */
+  selections: Record<string, Selection>;
   storageFolder: string;
   modules: ModuleSummary[];
   /** Every stored module, for signature grouping, usage counts and roll-ups. */
@@ -69,6 +100,11 @@ type GraphStore = {
   historyMergedAt: number;
 
   initialize: () => Promise<void>;
+  openProject: (moduleId: string) => Promise<void>;
+  closeProject: () => Promise<void>;
+  drillIntoNode: (nodeId: string) => Promise<void>;
+  goToCrumb: (index: number) => Promise<void>;
+  focusOn: (focus: Focus) => Promise<void>;
   openModule: (moduleId: string) => Promise<void>;
   createModule: (name?: string) => Promise<void>;
   removeModule: (moduleId: string) => Promise<void>;
@@ -86,7 +122,7 @@ type GraphStore = {
   setNodeResources: (
     nodeId: string,
     direction: "inputs" | "outputs",
-    resources: ResourceModel[]
+    resources: ResourceModel[],
   ) => void;
   deleteNode: (nodeId: string) => void;
 
@@ -100,13 +136,13 @@ type GraphStore = {
   setModuleResources: (direction: "inputs" | "outputs", resources: ResourceModel[]) => void;
 
   updateNodePosition: (nodeId: string, position: { x: number; y: number }) => void;
+  updateViewport: (viewport: ViewportModel) => void;
 
   undo: () => void;
   redo: () => void;
 };
 
-const toMessage = (error: unknown) =>
-  error instanceof Error ? error.message : String(error);
+const toMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 const summarize = (library: ModuleModel[]): ModuleSummary[] =>
   library
@@ -163,11 +199,60 @@ function commit(state: GraphStore, next: Snapshot, mergeKey?: string): Partial<G
   };
 }
 
+/** Debounced, document-independent write of view state. */
+let viewSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function persistViewSoon(view: GraphViewModel) {
+  if (viewSaveTimer) clearTimeout(viewSaveTimer);
+  viewSaveTimer = setTimeout(() => void viewRepository.saveView(view), 600);
+}
+
 export const useGraphStore = create<GraphStore>((set, get) => {
+  const currentContext = (state: GraphStore): Context | null =>
+    state.activeProject ? (state.contexts[state.activeProject] ?? null) : null;
+
+  /** Selection is per position, so it is banked before every navigation. */
+  const rememberSelection = (state: GraphStore): Record<string, Selection> => {
+    const context = currentContext(state);
+    if (!context) return state.selections;
+
+    return {
+      ...state.selections,
+      [contextKey(context)]: { nodeId: state.selectedNodeId, edgeId: state.selectedEdgeId },
+    };
+  };
+
+  /**
+   * Moves to a position within the active project, loading the document if the
+   * frame changed and restoring whatever was selected there last time.
+   */
+  const navigateTo = async (next: Context) => {
+    const state = get();
+    const projectId = state.activeProject;
+    if (!projectId) return;
+
+    const remembered = state.selections[contextKey(next)];
+
+    set({
+      contexts: { ...state.contexts, [projectId]: next },
+      selections: rememberSelection(state),
+    });
+
+    if (state.module?.id !== currentModuleId(next)) {
+      await get().openModule(currentModuleId(next));
+    }
+
+    // Only override the freshly opened module's default selection when this
+    // position has actually been visited before.
+    if (remembered) {
+      set({ selectedNodeId: remembered.nodeId, selectedEdgeId: remembered.edgeId });
+    }
+  };
+
   /** Wraps a pure graph command so actions stay one-liners. */
   const mutate = (
     transform: (module: ModuleModel, view: GraphViewModel) => Snapshot,
-    mergeKey?: string
+    mergeKey?: string,
   ) =>
     set((state) => {
       if (!state.module || !state.view) return state;
@@ -177,6 +262,9 @@ export const useGraphStore = create<GraphStore>((set, get) => {
   return {
     module: null,
     view: null,
+    activeProject: null,
+    contexts: {},
+    selections: {},
     storageFolder: "",
     modules: [],
     library: [],
@@ -211,19 +299,84 @@ export const useGraphStore = create<GraphStore>((set, get) => {
             canRevealStorageFolder: typeof moduleRepository.revealStorageFolder === "function",
           });
 
-          const preferredId = readLastModuleId();
-          const moduleId =
-            (preferredId && modules.some((summary) => summary.id === preferredId)
-              ? preferredId
-              : modules[0]?.id) ?? "main";
+          const stored = (id: string | null) =>
+            id && modules.some((summary) => summary.id === id) ? id : null;
 
-          await get().openModule(moduleId);
+          const projectId =
+            stored(readActiveProjectId()) ?? stored(readLastModuleId()) ?? modules[0]?.id ?? "main";
+
+          await get().openProject(projectId);
         } catch (error) {
           set({ error: toMessage(error), isLoaded: true });
         }
       })();
 
       return initializePromise;
+    },
+
+    openProject: async (moduleId) => {
+      const state = get();
+      const label = state.library.find((candidate) => candidate.id === moduleId)?.name;
+
+      set({
+        activeProject: moduleId,
+        contexts: {
+          ...state.contexts,
+          [moduleId]: state.contexts[moduleId] ?? createContext(moduleId, label),
+        },
+        selections: rememberSelection(state),
+      });
+
+      writeActiveProjectId(moduleId);
+
+      await navigateTo(get().contexts[moduleId]);
+    },
+
+    closeProject: async () => {
+      // Browsing reads the stored library, so unsaved edits are flushed on the
+      // way out rather than being invisible there.
+      if (get().isDirty) await get().saveModule();
+
+      set((state) => ({ activeProject: null, selections: rememberSelection(state) }));
+      writeActiveProjectId(null);
+    },
+
+    drillIntoNode: async (nodeId) => {
+      const state = get();
+      const context = currentContext(state);
+      const binding = state.module?.nodes.find((candidate) => candidate.id === nodeId)?.binding;
+
+      // An unbound node has nothing to drill into; the inspector offers
+      // bind-or-create instead.
+      if (!context || !binding) return;
+
+      const next = pushFrame(context, {
+        moduleId: binding.moduleId,
+        enteredViaNodeId: nodeId,
+        label: state.library.find((candidate) => candidate.id === binding.moduleId)?.name,
+      });
+
+      if (next === context) {
+        set({ error: "That module is already open further up the breadcrumb." });
+        return;
+      }
+
+      await navigateTo(next);
+    },
+
+    goToCrumb: async (index) => {
+      const context = currentContext(get());
+      if (!context) return;
+
+      const next = truncate(context, index);
+      if (next !== context) await navigateTo(next);
+    },
+
+    focusOn: async (focus) => {
+      const context = currentContext(get());
+      if (!context) return;
+
+      await navigateTo(setFocus(context, focus));
     },
 
     openModule: async (moduleId) => {
@@ -240,7 +393,7 @@ export const useGraphStore = create<GraphStore>((set, get) => {
         // Stored documents predate the boundary nodes, and a file can be edited
         // by hand, so the mirror is re-established on the way in.
         const nextModule = reconcileBoundary(
-          loaded ?? createSeedModule(isValidModuleId(moduleId) ? moduleId : "main")
+          loaded ?? createSeedModule(isValidModuleId(moduleId) ? moduleId : "main"),
         );
 
         if (!loaded) {
@@ -280,7 +433,8 @@ export const useGraphStore = create<GraphStore>((set, get) => {
       try {
         const nextModule = createEmptyModule(name);
         await moduleRepository.saveModule(nextModule);
-        await get().openModule(nextModule.id);
+        await get().refreshModules();
+        await get().openProject(nextModule.id);
       } catch (error) {
         set({ error: toMessage(error) });
       }
@@ -293,16 +447,35 @@ export const useGraphStore = create<GraphStore>((set, get) => {
 
         const library = await moduleRepository.loadAllModules();
         const remaining = summarize(library);
-        set({ library, modules: remaining });
 
-        if (get().module?.id !== moduleId) return;
+        // Remembered navigation through the deleted module cannot be honoured, so
+        // it is cut back to the last frame that still exists. A project rooted at
+        // it is dropped outright.
+        set((state) => ({
+          library,
+          modules: remaining,
+          contexts: Object.fromEntries(
+            Object.entries(state.contexts)
+              .filter(([projectId]) => projectId !== moduleId)
+              .map(([projectId, context]) => {
+                const depth = context.frames.findIndex((frame) => frame.moduleId === moduleId);
+                return [projectId, depth === -1 ? context : truncate(context, depth - 1)];
+              }),
+          ),
+        }));
 
-        // Drop pending edits for the deleted module, or opening the next one
+        const state = get();
+        const projectGone = state.activeProject === moduleId;
+        if (state.module?.id !== moduleId && !projectGone) return;
+
+        // Pending edits to the deleted module are dropped, or opening the next one
         // would flush them and write the file straight back.
         set({ isDirty: false });
 
-        if (remaining.length > 0) {
-          await get().openModule(remaining[0].id);
+        if (!projectGone && state.activeProject) {
+          await navigateTo(state.contexts[state.activeProject]);
+        } else if (remaining.length > 0) {
+          await get().openProject(remaining[0].id);
         } else {
           await get().createModule("Main module");
         }
@@ -360,10 +533,7 @@ export const useGraphStore = create<GraphStore>((set, get) => {
     selectEdge: (edgeId) => set({ selectedEdgeId: edgeId, selectedNodeId: null }),
 
     setModuleName: (name) =>
-      mutate(
-        (current, view) => ({ module: updateModuleName(current, name), view }),
-        "module:name"
-      ),
+      mutate((current, view) => ({ module: updateModuleName(current, name), view }), "module:name"),
 
     addNode: () =>
       set((state) => {
@@ -388,7 +558,7 @@ export const useGraphStore = create<GraphStore>((set, get) => {
     updateNode: (node) =>
       mutate(
         (current, view) => ({ module: updateNodeInGraph(current, node), view }),
-        `node:${node.id}`
+        `node:${node.id}`,
       ),
 
     setNodeResources: (nodeId, direction, resources) =>
@@ -397,7 +567,7 @@ export const useGraphStore = create<GraphStore>((set, get) => {
           module: setNodeResources(current, nodeId, direction, resources),
           view,
         }),
-        `node:${nodeId}:${direction}`
+        `node:${nodeId}:${direction}`,
       ),
 
     deleteNode: (nodeId) =>
@@ -413,7 +583,10 @@ export const useGraphStore = create<GraphStore>((set, get) => {
         // A module that transitively contains this one would make the hierarchy,
         // and so aggregation and drill-down, meaningless.
         if (wouldCreateCycle(closureOf(state), state.module.id, moduleId)) {
-          return { ...state, error: "That module already contains this one, so binding it would create a cycle." };
+          return {
+            ...state,
+            error: "That module already contains this one, so binding it would create a cycle.",
+          };
         }
 
         return commit(state, {
@@ -483,13 +656,13 @@ export const useGraphStore = create<GraphStore>((set, get) => {
     setEdgeDescription: (edgeId, description) =>
       mutate(
         (current, view) => ({ module: updateEdgeDescription(current, edgeId, description), view }),
-        `edge:${edgeId}:description`
+        `edge:${edgeId}:description`,
       ),
 
     setModuleResources: (direction, resources) =>
       mutate(
         (current, view) => ({ module: setModuleResources(current, direction, resources), view }),
-        `module:${direction}`
+        `module:${direction}`,
       ),
 
     updateNodePosition: (nodeId, position) =>
@@ -498,8 +671,19 @@ export const useGraphStore = create<GraphStore>((set, get) => {
           module: current,
           view: updateNodePositionInView(view, nodeId, position),
         }),
-        `node:${nodeId}:position`
+        `node:${nodeId}:position`,
       ),
+
+    // Panning and zooming say nothing about the module, so this deliberately
+    // bypasses the commit seam: no dirty flag, no undo entry, no new updatedAt.
+    updateViewport: (viewport) =>
+      set((state) => {
+        if (!state.view) return state;
+
+        const view = { ...state.view, viewport };
+        persistViewSoon(view);
+        return { view };
+      }),
 
     undo: () =>
       set((state) => {
@@ -512,7 +696,7 @@ export const useGraphStore = create<GraphStore>((set, get) => {
           past: state.past.slice(0, -1),
           future: [{ module: state.module, view: state.view }, ...state.future].slice(
             0,
-            HISTORY_LIMIT
+            HISTORY_LIMIT,
           ),
           selectedNodeId: previous.module.nodes.some((node) => node.id === state.selectedNodeId)
             ? state.selectedNodeId
