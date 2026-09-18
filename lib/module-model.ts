@@ -43,6 +43,8 @@ export type NodeKind = "domain" | "boundaryInput" | "boundaryOutput";
 
 export const NODE_KINDS: readonly NodeKind[] = ["domain", "boundaryInput", "boundaryOutput"];
 
+export type BoundaryNodeKind = Exclude<NodeKind, "domain">;
+
 /**
  * Which module implements this usage, and which of the module's resources
  * satisfies each of the usage's own resources. Keeping the mapping here means
@@ -120,6 +122,12 @@ export const makeId = () => {
 
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
 };
+
+export function isBoundaryNode(
+  node: NodeModel
+): node is NodeModel & { kind: BoundaryNodeKind } {
+  return node.kind === "boundaryInput" || node.kind === "boundaryOutput";
+}
 
 export function createDefaultSpaces(): NodeSpacesModel {
   return {

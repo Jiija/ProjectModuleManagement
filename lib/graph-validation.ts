@@ -1,4 +1,5 @@
-import type { ModuleModel } from "./module-model";
+import { isBoundaryNode, type ModuleModel, type NodeModel, type ResourceModel } from "./module-model";
+import { BOUNDARY_LABELS } from "./module-boundary";
 import { findInputResource, findNode, findOutputResource } from "./graph-selectors";
 
 export type ValidationSeverity = "error" | "warning";
@@ -10,6 +11,26 @@ export type ValidationIssue = {
   nodeId?: string;
   edgeId?: string;
 };
+
+const singular = (direction: "inputs" | "outputs") => direction.slice(0, -1);
+
+function duplicateNames(resources: ResourceModel[]): ResourceModel[] {
+  const seen = new Set<string>();
+  const duplicates: ResourceModel[] = [];
+
+  for (const resource of resources) {
+    const name = resource.name.trim().toLowerCase();
+    if (!name) continue;
+    if (seen.has(name)) duplicates.push(resource);
+    seen.add(name);
+  }
+
+  return duplicates;
+}
+
+const sameResourceIds = (left: ResourceModel[], right: ResourceModel[]) =>
+  left.length === right.length &&
+  left.every((resource, index) => resource.id === right[index].id);
 
 /**
  * Structural problems the editor allows you to create but that make the module
@@ -51,29 +72,78 @@ export function validateModule(module: ModuleModel): ValidationIssue[] {
     }
   }
 
+  for (const direction of ["inputs", "outputs"] as const) {
+    for (const resource of duplicateNames(module[direction])) {
+      issues.push({
+        id: `duplicate-signature-resource:${direction}:${resource.id}`,
+        severity: "warning",
+        message: `The module signature has more than one ${singular(direction)} named "${resource.name}".`,
+      });
+    }
+  }
+
+  const hasProducer = (node: NodeModel, resourceId: string) =>
+    module.edges.some((edge) => edge.targetNodeId === node.id && edge.targetResourceId === resourceId);
+
+  const hasConsumer = (node: NodeModel, resourceId: string) =>
+    module.edges.some((edge) => edge.sourceNodeId === node.id && edge.sourceResourceId === resourceId);
+
   for (const node of module.nodes) {
-    for (const direction of ["inputs", "outputs"] as const) {
-      const seen = new Set<string>();
-      for (const resource of node[direction]) {
-        const name = resource.name.trim().toLowerCase();
-        if (!name) continue;
-        if (seen.has(name)) {
-          issues.push({
-            id: `duplicate-resource:${node.id}:${direction}:${resource.id}`,
-            severity: "warning",
-            message: `"${node.name}" has more than one ${direction.slice(0, -1)} named "${resource.name}".`,
-            nodeId: node.id,
-          });
+    // A boundary node mirrors the signature, so its own ports are not authored
+    // and the interesting question is whether the implementation honours them.
+    if (isBoundaryNode(node)) {
+      const mirrored = node.kind === "boundaryInput" ? node.outputs : node.inputs;
+      const declared = node.kind === "boundaryInput" ? module.inputs : module.outputs;
+
+      if (!sameResourceIds(mirrored, declared)) {
+        issues.push({
+          id: `boundary-mismatch:${node.id}`,
+          severity: "error",
+          message: `The "${BOUNDARY_LABELS[node.kind]}" node no longer matches the module signature.`,
+          nodeId: node.id,
+        });
+      }
+
+      if (node.kind === "boundaryOutput") {
+        for (const output of node.inputs) {
+          if (!hasProducer(node, output.id)) {
+            issues.push({
+              id: `unproduced-module-output:${output.id}`,
+              severity: "error",
+              message: `The module promises output "${output.name}" but nothing inside produces it.`,
+              nodeId: node.id,
+            });
+          }
         }
-        seen.add(name);
+      } else {
+        for (const input of node.outputs) {
+          if (!hasConsumer(node, input.id)) {
+            issues.push({
+              id: `unused-module-input:${input.id}`,
+              severity: "warning",
+              message: `Module input "${input.name}" is not used by anything inside.`,
+              nodeId: node.id,
+            });
+          }
+        }
+      }
+
+      continue;
+    }
+
+    for (const direction of ["inputs", "outputs"] as const) {
+      for (const resource of duplicateNames(node[direction])) {
+        issues.push({
+          id: `duplicate-resource:${node.id}:${direction}:${resource.id}`,
+          severity: "warning",
+          message: `"${node.name}" has more than one ${singular(direction)} named "${resource.name}".`,
+          nodeId: node.id,
+        });
       }
     }
 
     for (const input of node.inputs) {
-      const hasProducer = module.edges.some(
-        (edge) => edge.targetNodeId === node.id && edge.targetResourceId === input.id
-      );
-      if (!hasProducer) {
+      if (!hasProducer(node, input.id)) {
         issues.push({
           id: `unconnected-input:${node.id}:${input.id}`,
           severity: "warning",

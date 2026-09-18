@@ -13,6 +13,7 @@ import {
   type ResourceModel,
 } from "./module-model";
 import { emptyGraphView, reconcileView, type GraphViewModel } from "./graph-view-model";
+import { reconcileBoundary } from "./module-boundary";
 import { createGraphViewRepository, createModuleRepository } from "./repositories";
 import { readLastModuleId, writeLastModuleId } from "./preferences";
 import {
@@ -20,6 +21,7 @@ import {
   connectResources,
   deleteEdgeFromGraph,
   deleteNodeFromGraph,
+  setModuleResources,
   setNodeResources,
   updateEdgeDescription,
   updateModuleName,
@@ -86,6 +88,7 @@ type GraphStore = {
   connectFromHandles: (params: Connection) => void;
   deleteEdge: (edgeId: string) => void;
   setEdgeDescription: (edgeId: string, description: string) => void;
+  setModuleResources: (direction: "inputs" | "outputs", resources: ResourceModel[]) => void;
 
   updateNodePosition: (nodeId: string, position: { x: number; y: number }) => void;
 
@@ -97,11 +100,13 @@ const toMessage = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
 /**
- * The single seam every mutation goes through: reconciles the view against the
- * new module, drops selection that no longer resolves, records history, and
- * marks the document dirty for autosave.
+ * The single seam every mutation goes through: mirrors the signature into the
+ * boundary nodes, reconciles the view against the new module, drops selection
+ * that no longer resolves, records history, and marks the document dirty for
+ * autosave.
  */
 function commit(state: GraphStore, next: Snapshot, mergeKey?: string): Partial<GraphStore> {
+  const nextModule = reconcileBoundary(next.module);
   const now = Date.now();
   const canMerge =
     mergeKey !== undefined &&
@@ -114,14 +119,14 @@ function commit(state: GraphStore, next: Snapshot, mergeKey?: string): Partial<G
       : state.past;
 
   return {
-    module: next.module,
-    view: next.view ? reconcileView(next.module, next.view) : null,
+    module: nextModule,
+    view: next.view ? reconcileView(nextModule, next.view) : null,
     past,
     future: [],
-    selectedNodeId: next.module.nodes.some((node) => node.id === state.selectedNodeId)
+    selectedNodeId: nextModule.nodes.some((node) => node.id === state.selectedNodeId)
       ? state.selectedNodeId
       : null,
-    selectedEdgeId: next.module.edges.some((edge) => edge.id === state.selectedEdgeId)
+    selectedEdgeId: nextModule.edges.some((edge) => edge.id === state.selectedEdgeId)
       ? state.selectedEdgeId
       : null,
     isDirty: true,
@@ -200,7 +205,12 @@ export const useGraphStore = create<GraphStore>((set, get) => {
 
       try {
         const loaded = await moduleRepository.loadModule(moduleId);
-        const nextModule = loaded ?? createSeedModule(isValidModuleId(moduleId) ? moduleId : "main");
+
+        // Stored documents predate the boundary nodes, and a file can be edited
+        // by hand, so the mirror is re-established on the way in.
+        const nextModule = reconcileBoundary(
+          loaded ?? createSeedModule(isValidModuleId(moduleId) ? moduleId : "main")
+        );
 
         if (!loaded) {
           await moduleRepository.saveModule(nextModule);
@@ -218,7 +228,7 @@ export const useGraphStore = create<GraphStore>((set, get) => {
         set({
           module: nextModule,
           view,
-          selectedNodeId: nextModule.nodes[0]?.id ?? null,
+          selectedNodeId: nextModule.nodes.find((node) => node.kind === "domain")?.id ?? null,
           selectedEdgeId: null,
           isLoaded: true,
           isDirty: false,
@@ -391,6 +401,12 @@ export const useGraphStore = create<GraphStore>((set, get) => {
       mutate(
         (current, view) => ({ module: updateEdgeDescription(current, edgeId, description), view }),
         `edge:${edgeId}:description`
+      ),
+
+    setModuleResources: (direction, resources) =>
+      mutate(
+        (current, view) => ({ module: setModuleResources(current, direction, resources), view }),
+        `module:${direction}`
       ),
 
     updateNodePosition: (nodeId, position) =>

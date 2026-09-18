@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import { setNodeResources } from "../graph-commands";
 import { getInvalidEdgeIds, validateModule } from "../graph-validation";
-import { connectedModule, node, resource } from "./fixtures";
+import { reconcileBoundary } from "../module-boundary";
+import { connectedModule, edge, node, resource } from "./fixtures";
 
 describe("validateModule", () => {
   it("reports nothing structural for a well-formed module", () => {
@@ -55,5 +56,87 @@ describe("validateModule", () => {
     single.edges = [];
 
     expect(validateModule(single)).toEqual([]);
+  });
+});
+
+describe("validateModule on the module boundary", () => {
+  const withSignature = () =>
+    reconcileBoundary({
+      ...connectedModule(),
+      inputs: [resource("sig-in", "Order")],
+      outputs: [resource("sig-out", "Invoice")],
+    });
+
+  it("treats an output the module promises but nothing produces as an error", () => {
+    const messages = validateModule(withSignature())
+      .filter((issue) => issue.severity === "error")
+      .map((issue) => issue.message);
+
+    expect(messages).toEqual([
+      'The module promises output "Invoice" but nothing inside produces it.',
+    ]);
+  });
+
+  it("only warns about an input nothing draws from", () => {
+    const issues = validateModule(withSignature()).filter((issue) =>
+      issue.message.includes('Module input "Order"')
+    );
+
+    expect(issues).toHaveLength(1);
+    expect(issues[0].severity).toBe("warning");
+  });
+
+  it("goes quiet once the boundary is wired up", () => {
+    const moduleModel = withSignature();
+    const inputNodeId = moduleModel.nodes.find((n) => n.kind === "boundaryInput")!.id;
+    const outputNodeId = moduleModel.nodes.find((n) => n.kind === "boundaryOutput")!.id;
+
+    const wired = {
+      ...moduleModel,
+      edges: [
+        ...moduleModel.edges,
+        edge("e-in", inputNodeId, "sig-in", "a", "extra-in"),
+        edge("e-out", "b", "extra-out", outputNodeId, "sig-out"),
+      ],
+      nodes: moduleModel.nodes.map((n) => {
+        if (n.id === "a") return { ...n, inputs: [resource("extra-in", "Order")] };
+        if (n.id === "b") return { ...n, outputs: [resource("extra-out", "Invoice")] };
+        return n;
+      }),
+    };
+
+    const messages = validateModule(wired).map((issue) => issue.message);
+
+    expect(messages.some((message) => message.includes("promises output"))).toBe(false);
+    expect(messages.some((message) => message.includes("Module input"))).toBe(false);
+  });
+
+  it("does not warn that a boundary node is isolated or unfed on its own terms", () => {
+    const messages = validateModule(withSignature()).map((issue) => issue.message);
+
+    expect(messages.some((message) => message.includes("Module inputs"))).toBe(false);
+    expect(messages.some((message) => message.includes("has no producer"))).toBe(false);
+  });
+
+  it("reports a boundary node that has drifted from the signature", () => {
+    const drifted = withSignature();
+    drifted.inputs = [resource("renamed-id", "Order")];
+
+    const errors = validateModule(drifted).filter((issue) => issue.severity === "error");
+
+    expect(errors.some((issue) => issue.message.includes("no longer matches"))).toBe(true);
+  });
+
+  it("warns about duplicate names in the signature itself", () => {
+    const duplicated = reconcileBoundary({
+      ...connectedModule(),
+      inputs: [resource("sig-in", "Order"), resource("sig-in-2", "order")],
+    });
+
+    const messages = validateModule(duplicated).map((issue) => issue.message);
+
+    expect(
+      messages.some((message) => message.includes("signature has more than one input"))
+    ).toBe(true);
   });
 });

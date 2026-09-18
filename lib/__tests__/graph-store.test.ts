@@ -80,6 +80,41 @@ describe("mutations", () => {
   });
 });
 
+describe("the module boundary", () => {
+  it("mirrors a new signature resource into the graph and the view", () => {
+    useGraphStore.getState().setModuleResources("inputs", [resource("sig-in", "Order")]);
+
+    const state = useGraphStore.getState();
+    const boundary = state.module!.nodes.find((node) => node.kind === "boundaryInput");
+
+    expect(boundary?.outputs.map((r) => r.id)).toEqual(["sig-in"]);
+    expect(state.view?.nodeViews[boundary!.id]).toBeDefined();
+  });
+
+  it("takes the boundary node away again when the signature empties", () => {
+    const store = useGraphStore.getState();
+    store.setModuleResources("inputs", [resource("sig-in", "Order")]);
+    store.setModuleResources("inputs", []);
+
+    const state = useGraphStore.getState();
+    expect(state.module!.nodes.some((node) => node.kind === "boundaryInput")).toBe(false);
+    expect(Object.keys(state.view!.nodeViews)).toEqual(["a", "b"]);
+  });
+
+  it("will not delete a boundary node through the delete action", () => {
+    useGraphStore.getState().setModuleResources("inputs", [resource("sig-in", "Order")]);
+    const boundaryId = useGraphStore
+      .getState()
+      .module!.nodes.find((node) => node.kind === "boundaryInput")!.id;
+
+    useGraphStore.getState().deleteNode(boundaryId);
+
+    expect(
+      useGraphStore.getState().module!.nodes.some((node) => node.id === boundaryId)
+    ).toBe(true);
+  });
+});
+
 describe("history", () => {
   it("restores the previous module on undo and reapplies it on redo", () => {
     useGraphStore.getState().addNode();

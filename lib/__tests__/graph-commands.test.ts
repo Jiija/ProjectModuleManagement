@@ -3,10 +3,12 @@ import { describe, expect, it } from "vitest";
 import {
   connectResources,
   deleteNodeFromGraph,
+  setModuleResources,
   setNodeResources,
   updateEdgeDescription,
   updateNodeInGraph,
 } from "../graph-commands";
+import { reconcileBoundary } from "../module-boundary";
 import { connectedModule, resource } from "./fixtures";
 
 describe("setNodeResources", () => {
@@ -71,6 +73,35 @@ describe("connectResources", () => {
 
     expect(after.edges).toHaveLength(1);
     expect(after.edges[0].description).toBe("");
+  });
+});
+
+describe("boundary node guard rails", () => {
+  const withSignature = () =>
+    reconcileBoundary({ ...connectedModule(), inputs: [resource("sig-in", "Order")] });
+
+  it("refuses to delete a boundary node", () => {
+    const before = withSignature();
+    const boundaryId = before.nodes.find((node) => node.kind === "boundaryInput")!.id;
+
+    expect(deleteNodeFromGraph(before, boundaryId)).toBe(before);
+  });
+
+  it("refuses to edit a boundary node's ports in place", () => {
+    const before = withSignature();
+    const boundaryId = before.nodes.find((node) => node.kind === "boundaryInput")!.id;
+
+    expect(setNodeResources(before, boundaryId, "outputs", [])).toBe(before);
+  });
+
+  it("changes the signature through setModuleResources instead", () => {
+    const before = withSignature();
+    const after = setModuleResources(before, "inputs", []);
+
+    expect(after.inputs).toEqual([]);
+    expect(reconcileBoundary(after).nodes.some((node) => node.kind === "boundaryInput")).toBe(
+      false
+    );
   });
 });
 

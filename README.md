@@ -97,10 +97,23 @@ src-tauri/src/lib.rs      File storage commands
 docs/                     The implementation plan for the module system
 ```
 
+## The module boundary
+
+A module's signature is mirrored inside its own implementation as **boundary
+nodes**, so the interface can be wired up from the inside. The directions invert
+there: a module input is something the implementation draws from, so it appears as
+an *output* of the "Module inputs" node.
+
+Mirroring is by resource id, which is why renaming a signature resource leaves
+every edge intact while removing one prunes the port and the edges that used it.
+The nodes are derived, so they cannot be deleted and their ports are not editable
+in place — the signature editor in the inspector is the only way to change them. A
+side with no resources gets no node at all, so a module without a signature has an
+uncluttered canvas.
+
 ## Not built yet
 
-`NodeBinding` and `NodeKind` exist in the model but nothing writes them: there is
-no binding UI, no boundary-node mirroring of a module's signature, no drill-down
-navigation, and no space aggregation or HTML export. Resource `contracts` exist
-with no UI and no compatibility checking between connected resources. See
+`NodeBinding` exists in the model but nothing writes it: there is no binding UI,
+no drill-down navigation, and no space aggregation or HTML export. Resource
+`contracts` exist with no UI and nothing reads them. See
 `docs/plan-modules-and-aggregation.md` for the sequence that fills these in.

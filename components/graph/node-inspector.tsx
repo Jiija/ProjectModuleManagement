@@ -10,7 +10,9 @@ import { Separator } from "@/components/ui/separator";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ConfirmButton } from "@/components/graph/confirm-button";
 import { ResourceListEditor } from "@/components/graph/resource-list-editor";
-import type { NodeModel, SpaceKey } from "@/lib/module-model";
+import { SignatureEditor } from "@/components/graph/signature-editor";
+import { BOUNDARY_LABELS } from "@/lib/module-boundary";
+import { isBoundaryNode, type NodeModel, type SpaceKey } from "@/lib/module-model";
 import { useGraphStore } from "@/lib/graph-store";
 import { useDraft } from "@/lib/use-draft";
 
@@ -62,11 +64,39 @@ export function NodeInspector({ node }: { node: NodeModel | null }) {
     if (node) updateNode({ ...node, description: next });
   });
 
+  // With nothing selected the signature is the useful thing to show, and it is
+  // also the only way in before any boundary node exists.
   if (!node) {
     return (
-      <div className="flex h-full items-center justify-center p-6 text-center text-sm text-muted-foreground">
-        Select a node or edge to edit it.
-      </div>
+      <ScrollArea className="h-full">
+        <div className="space-y-4 p-4">
+          <div className="text-sm text-muted-foreground">
+            Select a node or edge to edit it, or describe this module&apos;s interface below.
+          </div>
+          <SignatureEditor />
+        </div>
+      </ScrollArea>
+    );
+  }
+
+  if (isBoundaryNode(node)) {
+    const side = node.kind === "boundaryInput" ? "inputs" : "outputs";
+
+    return (
+      <ScrollArea className="h-full">
+        <div className="space-y-4 p-4">
+          <Card className="rounded-2xl">
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base">{BOUNDARY_LABELS[node.kind]}</CardTitle>
+              <div className="mt-1 text-sm text-muted-foreground">
+                This node mirrors the module signature, so it has no description or spaces of its
+                own and cannot be deleted. Edit the signature to change its ports.
+              </div>
+            </CardHeader>
+          </Card>
+          <SignatureEditor only={side} />
+        </div>
+      </ScrollArea>
     );
   }
 

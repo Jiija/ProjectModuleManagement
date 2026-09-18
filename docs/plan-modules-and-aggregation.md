@@ -8,7 +8,7 @@ Audience: an agent implementing this without access to the design conversation.
 | --- | --- |
 | 0 — Make the schema safe to change | done |
 | 1 — Vocabulary and model | done |
-| 2 — Boundary nodes mirror the signature | not started |
+| 2 — Boundary nodes mirror the signature | done |
 | 3 — Module index | not started |
 | 4 — Binding and the library | not started |
 | 5 — Contexts and navigation | not started |
@@ -42,9 +42,13 @@ document, a verification checklist).
 - **Node / usage** — an occurrence of a module inside another module's graph. It
   declares the interface it requires and optionally **binds** to a module that
   satisfies it.
-- **Resource** — a named input or output. Its `contracts` are what make
-  signatures comparable.
+- **Resource** — a named input or output. Its **name** is what makes signatures
+  comparable; `contracts` exist in the model but nothing reads them yet.
 - **Space** — one of four free-text fields on a node.
+- **Project** — the module the client currently has open as the root of its
+  breadcrumb and its roll-up. Client state, never stored in a module. Any module
+  can be opened as a project, which is what lets a submodule be operated as a
+  workstream of its own rather than only read as part of its parent.
 
 ## Decisions already made
 
@@ -71,6 +75,22 @@ document, a verification checklist).
    not an interface with a `switchContext` method: navigation belongs to the
    navigator, not the destination, and contexts must stay serializable so they
    can key per-context view state and survive a reload.
+9. **Project and context are two separate axes of client state.** `context` is
+   where you are *inside* a project: which module you have drilled into and which
+   surface is focused. `project` is which module the drill-down is rooted at.
+   Drilling into a submodule pushes a frame and keeps the parent's ancestry and
+   roll-up; opening that same submodule *as a project* re-roots on it, so it gets
+   its own breadcrumb home and its own aggregation. Neither writes anything to the
+   model — a project is a viewpoint, which is the client-side counterpart of
+   decision 3.
+10. **The library browses by signature, not by module name.** A module is defined
+    primarily by its signature, so modules sharing one are interchangeable
+    implementations and the browsing view groups them under it. The same grouped
+    list is what appears when binding a node, filtered to the modules that can
+    satisfy it. Signatures are compared on **normalized resource names**;
+    `contracts` stay unused until they earn their place, and because only
+    `signatureKey` and `canSatisfy` read the signature, adopting them later is a
+    two-function change.
 
 ## Open decision
 
@@ -172,13 +192,23 @@ Changes:
   node consuming `module.outputs` as its **inputs**. Mirror **by resource id**,
   so renames propagate for free and only additions and removals need handling.
   Prune stale mirrored resources. Call it from the `commit` seam.
+  - *As built:* a side with no resources gets no node, so a module that has not
+    declared a signature keeps an uncluttered canvas rather than showing two
+    portless boxes — which is what every document looked like before this phase.
+    The node appears the moment the first resource is declared.
+  - *As built:* the mirrored side shares the signature array by reference, which
+    makes the unchanged check an identity comparison. The cost is that the
+    signature is written to disk twice; reconcile on load re-establishes the
+    sharing.
 - A signature editor for the module you are currently inside.
 - Guard rails: boundary nodes cannot be deleted, and their resources are not
   editable in place — the inspector directs the user to the signature editor.
-- `graph-validation.ts` gains: signature/boundary mismatch (error), boundary
-  input with no producer (error — the module promises an output that nothing
-  feeds), boundary output with no consumer (warning). Boundary nodes are exempt
-  from the isolated-node and unconnected-input warnings.
+- `graph-validation.ts` gains: signature/boundary mismatch (error), a module
+  output that nothing inside produces (error — the module promises something it
+  cannot deliver), a module input that nothing inside draws from (warning), and
+  duplicate names within the signature (warning). Boundary nodes are exempt from
+  the isolated-node, unconnected-input and duplicate-name warnings, since those
+  questions are answered at the signature instead.
 
 Acceptance:
 - `reconcileBoundary` is idempotent and returns the same reference when nothing
@@ -212,30 +242,51 @@ Acceptance:
 Goal: authoring — declare a need, then satisfy it.
 
 Changes:
-- `lib/signature.ts`: `signatureOf(module)` and
-  `canSatisfy(nodeInterface, signature)` returning either a proposed port
-  mapping or a report of what is unmatched. Match on contracts first, then
-  names, then order. Order-insensitive. A module may offer more outputs than the
-  usage consumes.
+- `lib/signature.ts` needs two different relations, and they must not be
+  conflated:
+  - `signatureOf(module)` and `signatureKey(signature)` — a canonical,
+    order-insensitive string that is *equal* for interchangeable signatures. This
+    is an equivalence relation, and it is what the browsing view groups on. A
+    resource name normalizes by trimming, lowercasing, and collapsing internal
+    whitespace; the key is the JSON encoding of the sorted input names and the
+    sorted output names, so it stays unambiguous whatever a name contains.
+    Duplicates are significant, so these are multisets rather than sets.
+  - `canSatisfy(nodeInterface, signature)` returning either a proposed port
+    mapping or a report of what is unmatched. This is a partial, asymmetric
+    relation: a module may offer more outputs than the usage consumes. Match on
+    normalized names, then order. Order-insensitive.
 - Store actions: `bindNode(nodeId, moduleId, mapping)`, `unbindNode(nodeId)`,
   and `createModuleFromNode(nodeId)` which promotes a stub into a new module
   whose signature is the node's ports, bound with an identity mapping.
-- Library surface: browse and search modules, filter to those satisfying the
-  selected node, show usage counts from the Phase 3 index, and offer "new module
-  from this node". This is what the current module picker grows into.
+- Browsing surface, which is what the current module picker grows into: modules
+  grouped by `signatureKey`, the signature itself as the group header, member
+  modules listed as alternatives with usage counts from the Phase 3 index. Two
+  entry points sharing one component:
+  - **global**, where selecting a module opens it as a project (Phase 5);
+  - **contextual**, opened from a selected node and pre-filtered by `canSatisfy`,
+    where selecting a module binds it and "new module from this node" creates one.
+- Modules with an empty signature all collapse into one group, which is what every
+  existing document looks like today. They belong in an explicit "unspecified
+  signature" bucket rather than one giant group that reads as if they were
+  interchangeable.
 - Refuse any bind that `wouldCreateCycle`.
 - Validation: a binding whose mapping references missing module ports (error);
   an unbound node (informational, "not yet implemented").
 
 Acceptance:
 - A `canSatisfy` test matrix covering exact match, reordered ports, extra module
-  outputs, missing inputs, and contract mismatch.
+  outputs, missing inputs, and a name mismatch.
+- `signatureKey` is equal for two modules whose ports differ only in order or in
+  the casing and padding of their names, and differs as soon as one port differs.
+- A module with two ports of the same name does not group with a module that has
+  that name once.
 - Rebinding a node to a different compatible module leaves all edges intact.
 - Binding a module that transitively contains the host is refused.
 
-## Phase 5 — Contexts and navigation
+## Phase 5 — Projects, contexts, and navigation
 
-Goal: one navigation model for graphs, spaces, the library, and reports.
+Goal: one navigation model for graphs, spaces, the library, and reports, on two
+axes — which project you are in, and where you are inside it.
 
 Changes:
 - `lib/context.ts`, data plus pure reducers:
@@ -251,22 +302,44 @@ Changes:
   plus `contextKey`, `currentModuleId`, breadcrumb labels, and
   `pushFrame`/`popFrame`/`setFocus`/`truncate`. `frames` is never empty and the
   last frame is current. `label` is display-only, cached at navigation time.
+- The project axis sits above all of that:
+
+      activeProject: string | null            // null means the browsing view
+      contexts: Record<string, Context>       // remembered context per project
+
+  with the invariant `contexts[activeProject].frames[0].moduleId ===
+  activeProject`. A project is therefore fully described by its root module id;
+  everything else about it is remembered navigation. Exactly one project is active
+  at a time — tabs and multiple windows are deliberately out of scope, and
+  switching is cheap precisely because each project remembers where it was left.
+- `openAsProject(moduleId)` sets `activeProject` and restores that project's
+  remembered context, or starts a fresh one rooted at the module. It is reachable
+  from the browsing view and from any node in a graph, which is how a submodule
+  becomes its own workstream. `closeProject()` returns to browsing.
+- Persist the active project the way `preferences.ts` already persists the last
+  opened module, so a reload lands where the user left off.
 - Store holds `context`, a separate back/forward `history: Context[]`, and
   per-context view state (selection, viewport, scroll) keyed by `contextKey`,
   pruned the way `reconcileView` prunes stale entries.
-- Breadcrumb bar; clicking crumb *i* is `frames.slice(0, i + 1)`.
+- Breadcrumb bar; clicking crumb *i* is `frames.slice(0, i + 1)`. The breadcrumb
+  never rises above the project root, and the root crumb is the project.
 - Spaces render as a full surface replacing the canvas.
 - Drilling into a node opens its bound module; an unbound node offers
   bind-or-create instead. Refuse drill-in that would revisit a module already in
-  `frames`.
+  `frames`. Every drilled-in module also offers "open as project", which is the
+  escape hatch when the ancestry stops being the thing you care about.
 - The existing flush-before-switch logic keys on `currentModuleId` changing, so
-  moving between a canvas and a space in the same module triggers no save.
+  moving between a canvas and a space in the same module triggers no save, while
+  switching project always crosses a document boundary and so always flushes.
 - Add `viewport` to `GraphViewModel` and restore it per frame; `fitView` applies
   only when there is no stored viewport.
 
 Acceptance:
-- Context reducers are unit-tested with no React involved.
+- Context and project reducers are unit-tested with no React involved.
 - Returning to a previously visited frame restores its selection and viewport.
+- Switching to a project and back restores the context it was left in.
+- Opening a submodule as a project makes it the root crumb, with no ancestry
+  above it, and leaves the model byte-identical.
 - Switching modules flushes unsaved edits; opening a space does not.
 
 ## Phase 6 — Aggregation
@@ -288,6 +361,10 @@ Changes:
 - Report surface per space: grouped by provenance path, depth control, task
   progress counts.
 - The module-level spaces view becomes this read-only roll-up.
+- `rootId` is the **project** root, not the current frame, so opening a submodule
+  as its own project scopes every report to that submodule. This is the payoff of
+  the project axis: the same module yields a whole-programme task list when its
+  parent is the project, and a single workstream's task list when it is.
 
 Acceptance:
 - Aggregation over a two-level closure returns entries in stable document order
