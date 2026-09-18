@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Separator } from "@/components/ui/separator";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { BindingPanel } from "@/components/graph/binding-panel";
 import { ConfirmButton } from "@/components/graph/confirm-button";
 import { ResourceListEditor } from "@/components/graph/resource-list-editor";
 import { SignatureEditor } from "@/components/graph/signature-editor";
@@ -140,6 +141,8 @@ export function NodeInspector({ node }: { node: NodeModel | null }) {
             />
           </CardContent>
         </Card>
+
+        <BindingPanel node={node} />
 
         <Card className="rounded-2xl">
           <CardContent className="p-4">

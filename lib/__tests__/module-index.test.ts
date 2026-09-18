@@ -9,7 +9,7 @@ import {
   usagesOf,
   wouldCreateCycle,
 } from "../module-index";
-import type { ModuleModel, ModuleRepository, ModuleSummary } from "../module-model";
+import type { ModuleModel, ModuleRepository } from "../module-model";
 import { bind, moduleWith, node } from "./fixtures";
 
 /** A repository over modules held in memory, so the loader can be tested. */
@@ -21,9 +21,6 @@ function fakeRepository(modules: ModuleModel[]): ModuleRepository {
       return byId.get(moduleId) ?? null;
     },
     async saveModule() {},
-    async listModules(): Promise<ModuleSummary[]> {
-      return modules.map(({ id, name, updatedAt }) => ({ id, name, updatedAt }));
-    },
     async loadAllModules() {
       return modules;
     },

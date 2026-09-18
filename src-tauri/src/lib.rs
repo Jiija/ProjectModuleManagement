@@ -17,26 +17,6 @@ const MAX_MODULE_ID_LEN: usize = 128;
 const LEGACY_IDENTIFIERS: [&str; 1] = ["com.idealis.graph-editor"];
 const LEGACY_APP_FOLDER_NAMES: [&str; 1] = ["IdealisGraphEditor"];
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct ModuleSummary {
-    pub id: String,
-    pub name: String,
-    pub updated_at: String,
-}
-
-/// Listing reads only these three fields, which will never change, so the
-/// listing path never depends on the document schema.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ModuleHeader {
-    id: String,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    updated_at: String,
-}
-
 fn storage_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let base = app
         .path()
@@ -156,43 +136,9 @@ fn save_module(app: tauri::AppHandle, module: Value) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-fn list_modules(app: tauri::AppHandle) -> Result<Vec<ModuleSummary>, String> {
-    let root = storage_root(&app)?;
-    let mut modules: Vec<ModuleSummary> = Vec::new();
-
-    let entries = fs::read_dir(&root).map_err(|e| format!("failed to read storage folder: {e}"))?;
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !is_json_file(&path) {
-            continue;
-        }
-
-        // A single unreadable or malformed file should not break the listing.
-        let Ok(content) = fs::read_to_string(&path) else {
-            continue;
-        };
-
-        if let Ok(header) = serde_json::from_str::<ModuleHeader>(&content) {
-            if header.id.is_empty() {
-                continue;
-            }
-
-            modules.push(ModuleSummary {
-                id: header.id,
-                name: header.name,
-                updated_at: header.updated_at,
-            });
-        }
-    }
-
-    modules.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    Ok(modules)
-}
-
 /// Full documents for the library, the usage index, and aggregation, which all
-/// need to see every module at once.
+/// need to see every module at once. A single unreadable or malformed file is
+/// skipped rather than breaking the whole library.
 #[tauri::command]
 fn load_all_modules(app: tauri::AppHandle) -> Result<Vec<Value>, String> {
     let root = storage_root(&app)?;
@@ -302,7 +248,6 @@ pub fn run() {
             reveal_storage_folder,
             load_module,
             save_module,
-            list_modules,
             load_all_modules,
             delete_module
         ])

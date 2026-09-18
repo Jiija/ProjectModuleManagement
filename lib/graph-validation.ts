@@ -1,8 +1,10 @@
 import { isBoundaryNode, type ModuleModel, type NodeModel, type ResourceModel } from "./module-model";
 import { BOUNDARY_LABELS } from "./module-boundary";
+import type { ModuleClosure } from "./module-index";
+import { canSatisfy, nodeInterfaceOf, signatureOf } from "./signature";
 import { findInputResource, findNode, findOutputResource } from "./graph-selectors";
 
-export type ValidationSeverity = "error" | "warning";
+export type ValidationSeverity = "error" | "warning" | "info";
 
 export type ValidationIssue = {
   id: string;
@@ -34,9 +36,13 @@ const sameResourceIds = (left: ResourceModel[], right: ResourceModel[]) =>
 
 /**
  * Structural problems the editor allows you to create but that make the module
- * meaningless. Errors break the model, warnings are drafting hints.
+ * meaningless. Errors break the model, warnings are drafting hints, and info is
+ * work not done yet.
+ *
+ * Binding checks need to see the modules being bound, so they only run when a
+ * closure is supplied.
  */
-export function validateModule(module: ModuleModel): ValidationIssue[] {
+export function validateModule(module: ModuleModel, closure?: ModuleClosure): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
 
   for (const edge of module.edges) {
@@ -129,6 +135,55 @@ export function validateModule(module: ModuleModel): ValidationIssue[] {
       }
 
       continue;
+    }
+
+    if (node.binding) {
+      const bound = closure?.get(node.binding.moduleId);
+
+      if (closure && !bound) {
+        issues.push({
+          id: `missing-bound-module:${node.id}`,
+          severity: "error",
+          message: `"${node.name}" is bound to a module that is no longer in storage.`,
+          nodeId: node.id,
+        });
+      }
+
+      if (bound) {
+        const ports = new Set([...bound.inputs, ...bound.outputs].map((resource) => resource.id));
+        const mapped = [
+          ...Object.values(node.binding.inputs),
+          ...Object.values(node.binding.outputs),
+        ];
+
+        if (mapped.some((portId) => !ports.has(portId))) {
+          issues.push({
+            id: `stale-binding-mapping:${node.id}`,
+            severity: "error",
+            message: `"${node.name}" maps onto ports that "${bound.name}" no longer has.`,
+            nodeId: node.id,
+          });
+        }
+
+        const compatible = canSatisfy(nodeInterfaceOf(node), signatureOf(bound));
+        if (!compatible.ok) {
+          issues.push({
+            id: `incompatible-binding:${node.id}`,
+            severity: "error",
+            message: `"${bound.name}" no longer satisfies "${node.name}": ${compatible.unmatched
+              .map((entry) => `${entry.name} (${singular(entry.direction)})`)
+              .join(", ")}.`,
+            nodeId: node.id,
+          });
+        }
+      }
+    } else {
+      issues.push({
+        id: `unimplemented-node:${node.id}`,
+        severity: "info",
+        message: `"${node.name}" is not implemented by a module yet.`,
+        nodeId: node.id,
+      });
     }
 
     for (const direction of ["inputs", "outputs"] as const) {

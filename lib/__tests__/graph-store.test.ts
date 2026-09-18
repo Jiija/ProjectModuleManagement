@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { useGraphStore } from "../graph-store";
 import { createDefaultGraphView } from "../graph-view-model";
-import { connectedModule, resource } from "./fixtures";
+import { bind, connectedModule, moduleWith, node, resource } from "./fixtures";
 
 function loadFixture() {
   const moduleModel = connectedModule();
@@ -112,6 +112,69 @@ describe("the module boundary", () => {
     expect(
       useGraphStore.getState().module!.nodes.some((node) => node.id === boundaryId)
     ).toBe(true);
+  });
+});
+
+describe("binding", () => {
+  const inner = moduleWith("inner", []);
+
+  beforeEach(() => {
+    useGraphStore.setState({ library: [inner], error: null });
+  });
+
+  it("records the module and its port mapping on the node", () => {
+    useGraphStore.getState().bindNode("a", "inner", { inputs: {}, outputs: { out1: "m-out" } });
+
+    const node = useGraphStore.getState().module!.nodes.find((n) => n.id === "a");
+    expect(node?.binding).toEqual({
+      moduleId: "inner",
+      inputs: {},
+      outputs: { out1: "m-out" },
+    });
+  });
+
+  it("leaves every edge intact when a node is rebound", () => {
+    const store = useGraphStore.getState();
+    store.bindNode("a", "inner", { inputs: {}, outputs: {} });
+    useGraphStore.setState({ library: [inner, moduleWith("other", [])] });
+    useGraphStore.getState().bindNode("a", "other", { inputs: {}, outputs: {} });
+
+    const state = useGraphStore.getState();
+    expect(state.module!.nodes.find((n) => n.id === "a")?.binding?.moduleId).toBe("other");
+    expect(state.module!.edges.map((e) => e.id)).toEqual(["e1"]);
+  });
+
+  it("refuses a module that already contains this one", () => {
+    useGraphStore.setState({
+      library: [moduleWith("outer", [bind(node("x"), "test")])],
+    });
+
+    useGraphStore.getState().bindNode("a", "outer", { inputs: {}, outputs: {} });
+
+    const state = useGraphStore.getState();
+    expect(state.module!.nodes.find((n) => n.id === "a")?.binding).toBeNull();
+    expect(state.error).toMatch(/cycle/i);
+  });
+
+  it("refuses to bind a boundary node", () => {
+    useGraphStore.getState().setModuleResources("inputs", [resource("sig-in", "Order")]);
+    const boundaryId = useGraphStore
+      .getState()
+      .module!.nodes.find((n) => n.kind === "boundaryInput")!.id;
+
+    useGraphStore.getState().bindNode(boundaryId, "inner", { inputs: {}, outputs: {} });
+
+    expect(
+      useGraphStore.getState().module!.nodes.find((n) => n.id === boundaryId)?.binding
+    ).toBeNull();
+  });
+
+  it("clears the binding on unbind", () => {
+    const store = useGraphStore.getState();
+    store.bindNode("a", "inner", { inputs: {}, outputs: {} });
+    useGraphStore.getState().unbindNode("a");
+
+    expect(useGraphStore.getState().module!.nodes.find((n) => n.id === "a")?.binding).toBeNull();
   });
 });
 

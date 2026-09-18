@@ -1,4 +1,4 @@
-import type { ModuleModel, ModuleRepository, ModuleSummary } from "./module-model";
+import type { ModuleModel, ModuleRepository } from "./module-model";
 import { normalizeModule } from "./module-normalize";
 
 // Storage key kept from before the module rename so existing dev data survives.
@@ -48,12 +48,6 @@ export class BrowserModuleRepository implements ModuleRepository {
     }
 
     return modules;
-  }
-
-  async listModules(): Promise<ModuleSummary[]> {
-    return this.readAll()
-      .map(({ id, name, updatedAt }) => ({ id, name, updatedAt }))
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   async loadAllModules(): Promise<ModuleModel[]> {

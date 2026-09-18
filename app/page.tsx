@@ -29,7 +29,7 @@ import { NodeInspector } from "@/components/graph/node-inspector";
 import { SaveStatus } from "@/components/graph/save-status";
 import { ValidationOverlay } from "@/components/graph/validation-overlay";
 import { graphToFlow, mergeFlowEdges, mergeFlowNodes } from "@/lib/graph-flow-adapter";
-import { useGraphStore } from "@/lib/graph-store";
+import { closureOf, useGraphStore } from "@/lib/graph-store";
 import { getInvalidEdgeIds, validateModule } from "@/lib/graph-validation";
 import { useAutosave } from "@/lib/use-autosave";
 import { useDraft } from "@/lib/use-draft";
@@ -52,6 +52,7 @@ function ModuleNameInput({ name, onCommit }: { name: string; onCommit: (next: st
 
 export default function Page() {
   const current = useGraphStore((state) => state.module);
+  const library = useGraphStore((state) => state.library);
   const view = useGraphStore((state) => state.view);
   const storageFolder = useGraphStore((state) => state.storageFolder);
   const canRevealStorageFolder = useGraphStore((state) => state.canRevealStorageFolder);
@@ -93,7 +94,10 @@ export default function Page() {
     [current, selectedEdgeId]
   );
 
-  const issues = useMemo(() => (current ? validateModule(current) : []), [current]);
+  const issues = useMemo(
+    () => (current ? validateModule(current, closureOf({ library, module: current })) : []),
+    [current, library]
+  );
   const invalidEdgeIds = useMemo(() => getInvalidEdgeIds(issues), [issues]);
 
   const [flowNodes, setFlowNodes] = useState<Node[]>([]);

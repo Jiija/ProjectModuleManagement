@@ -10,7 +10,7 @@ Audience: an agent implementing this without access to the design conversation.
 | 1 — Vocabulary and model | done |
 | 2 — Boundary nodes mirror the signature | done |
 | 3 — Module index | done |
-| 4 — Binding and the library | not started |
+| 4 — Binding and the library | done |
 | 5 — Contexts and navigation | not started |
 | 6 — Aggregation | not started |
 | 7 — HTML export | not started |

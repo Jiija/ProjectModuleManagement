@@ -5,6 +5,7 @@ import {
   createDefaultNodeModel,
   createEmptyModule,
   createSeedModule,
+  isBoundaryNode,
   isValidModuleId,
   makeId,
   type ModuleModel,
@@ -12,6 +13,8 @@ import {
   type NodeModel,
   type ResourceModel,
 } from "./module-model";
+import { closureFrom, wouldCreateCycle, type ModuleClosure } from "./module-index";
+import { identityMapping, type PortMapping } from "./signature";
 import { emptyGraphView, reconcileView, type GraphViewModel } from "./graph-view-model";
 import { reconcileBoundary } from "./module-boundary";
 import { createGraphViewRepository, createModuleRepository } from "./repositories";
@@ -49,6 +52,8 @@ type GraphStore = {
   view: GraphViewModel | null;
   storageFolder: string;
   modules: ModuleSummary[];
+  /** Every stored module, for signature grouping, usage counts and roll-ups. */
+  library: ModuleModel[];
   canRevealStorageFolder: boolean;
   isLoaded: boolean;
   isSaving: boolean;
@@ -85,6 +90,10 @@ type GraphStore = {
   ) => void;
   deleteNode: (nodeId: string) => void;
 
+  bindNode: (nodeId: string, moduleId: string, mapping: PortMapping) => void;
+  unbindNode: (nodeId: string) => void;
+  createModuleFromNode: (nodeId: string) => Promise<void>;
+
   connectFromHandles: (params: Connection) => void;
   deleteEdge: (edgeId: string) => void;
   setEdgeDescription: (edgeId: string, description: string) => void;
@@ -98,6 +107,24 @@ type GraphStore = {
 
 const toMessage = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
+
+const summarize = (library: ModuleModel[]): ModuleSummary[] =>
+  library
+    .map(({ id, name, updatedAt }) => ({ id, name, updatedAt }))
+    .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+
+/**
+ * The stored library with the open module's unsaved state layered over it, which
+ * is what every cross-module query has to see.
+ */
+export function closureOf(state: {
+  library: ModuleModel[];
+  module: ModuleModel | null;
+}): ModuleClosure {
+  const closure = closureFrom(state.library);
+  if (state.module) closure.set(state.module.id, state.module);
+  return closure;
+}
 
 /**
  * The single seam every mutation goes through: mirrors the signature into the
@@ -152,6 +179,7 @@ export const useGraphStore = create<GraphStore>((set, get) => {
     view: null,
     storageFolder: "",
     modules: [],
+    library: [],
     canRevealStorageFolder: false,
     isLoaded: false,
     isSaving: false,
@@ -169,13 +197,16 @@ export const useGraphStore = create<GraphStore>((set, get) => {
     initialize: async () => {
       initializePromise ??= (async () => {
         try {
-          const [folder, modules] = await Promise.all([
+          const [folder, library] = await Promise.all([
             moduleRepository.getStorageFolder(),
-            moduleRepository.listModules(),
+            moduleRepository.loadAllModules(),
           ]);
+
+          const modules = summarize(library);
 
           set({
             storageFolder: folder,
+            library,
             modules,
             canRevealStorageFolder: typeof moduleRepository.revealStorageFolder === "function",
           });
@@ -260,8 +291,9 @@ export const useGraphStore = create<GraphStore>((set, get) => {
         await moduleRepository.deleteModule(moduleId);
         await viewRepository.deleteView(moduleId);
 
-        const remaining = await moduleRepository.listModules();
-        set({ modules: remaining });
+        const library = await moduleRepository.loadAllModules();
+        const remaining = summarize(library);
+        set({ library, modules: remaining });
 
         if (get().module?.id !== moduleId) return;
 
@@ -306,7 +338,8 @@ export const useGraphStore = create<GraphStore>((set, get) => {
 
     refreshModules: async () => {
       try {
-        set({ modules: await moduleRepository.listModules() });
+        const library = await moduleRepository.loadAllModules();
+        set({ library, modules: summarize(library) });
       } catch (error) {
         set({ error: toMessage(error) });
       }
@@ -369,6 +402,56 @@ export const useGraphStore = create<GraphStore>((set, get) => {
 
     deleteNode: (nodeId) =>
       mutate((current, view) => ({ module: deleteNodeFromGraph(current, nodeId), view })),
+
+    bindNode: (nodeId, moduleId, mapping) =>
+      set((state) => {
+        if (!state.module || !state.view) return state;
+
+        const node = state.module.nodes.find((candidate) => candidate.id === nodeId);
+        if (!node || isBoundaryNode(node)) return state;
+
+        // A module that transitively contains this one would make the hierarchy,
+        // and so aggregation and drill-down, meaningless.
+        if (wouldCreateCycle(closureOf(state), state.module.id, moduleId)) {
+          return { ...state, error: "That module already contains this one, so binding it would create a cycle." };
+        }
+
+        return commit(state, {
+          module: updateNodeInGraph(state.module, { ...node, binding: { moduleId, ...mapping } }),
+          view: state.view,
+        });
+      }),
+
+    unbindNode: (nodeId) =>
+      mutate((current, view) => {
+        const node = current.nodes.find((candidate) => candidate.id === nodeId);
+        if (!node) return { module: current, view };
+
+        return { module: updateNodeInGraph(current, { ...node, binding: null }), view };
+      }),
+
+    createModuleFromNode: async (nodeId) => {
+      const state = get();
+      const node = state.module?.nodes.find((candidate) => candidate.id === nodeId);
+      if (!state.module || !node || isBoundaryNode(node)) return;
+
+      try {
+        // The new module's signature *is* this usage's interface, ids and all,
+        // which is what makes the mapping an identity.
+        const created = reconcileBoundary({
+          ...createEmptyModule(node.name || "Untitled module"),
+          inputs: node.inputs,
+          outputs: node.outputs,
+        });
+
+        await moduleRepository.saveModule(created);
+        await get().refreshModules();
+
+        get().bindNode(nodeId, created.id, identityMapping(node));
+      } catch (error) {
+        set({ error: toMessage(error) });
+      }
+    },
 
     connectFromHandles: (params) =>
       set((state) => {

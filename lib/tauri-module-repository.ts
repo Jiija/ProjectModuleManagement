@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { ModuleModel, ModuleRepository, ModuleSummary } from "./module-model";
+import type { ModuleModel, ModuleRepository } from "./module-model";
 import { normalizeModule } from "./module-normalize";
 
 export class TauriModuleRepository implements ModuleRepository {
@@ -10,10 +10,6 @@ export class TauriModuleRepository implements ModuleRepository {
 
   async saveModule(module: ModuleModel): Promise<void> {
     await invoke("save_module", { module });
-  }
-
-  async listModules(): Promise<ModuleSummary[]> {
-    return await invoke<ModuleSummary[]>("list_modules");
   }
 
   async loadAllModules(): Promise<ModuleModel[]> {

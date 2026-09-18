@@ -100,7 +100,10 @@ export type ModuleSummary = {
 export interface ModuleRepository {
   loadModule(moduleId: string): Promise<ModuleModel | null>;
   saveModule(module: ModuleModel): Promise<void>;
-  listModules(): Promise<ModuleSummary[]>;
+  /**
+   * Cross-module queries all need full documents, so the library is read whole
+   * rather than as summaries; the picker derives its own from this.
+   */
   loadAllModules(): Promise<ModuleModel[]>;
   deleteModule(moduleId: string): Promise<void>;
   getStorageFolder(): Promise<string>;

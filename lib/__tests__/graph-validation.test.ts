@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import { setNodeResources } from "../graph-commands";
 import { getInvalidEdgeIds, validateModule } from "../graph-validation";
 import { reconcileBoundary } from "../module-boundary";
-import { connectedModule, edge, node, resource } from "./fixtures";
+import { closureFrom } from "../module-index";
+import type { NodeModel } from "../module-model";
+import { bind, connectedModule, edge, moduleWith, node, resource } from "./fixtures";
 
 describe("validateModule", () => {
   it("reports nothing structural for a well-formed module", () => {
@@ -55,7 +57,67 @@ describe("validateModule", () => {
     single.nodes = [node("solo")];
     single.edges = [];
 
-    expect(validateModule(single)).toEqual([]);
+    expect(validateModule(single).filter((issue) => issue.severity === "warning")).toEqual([]);
+  });
+});
+
+describe("validateModule on bindings", () => {
+  const hostWith = (bound: NodeModel) => moduleWith("host", [bound]);
+
+  it("says an unbound node is not implemented yet, without crying error", () => {
+    const issues = validateModule(hostWith(node("a")));
+    const unimplemented = issues.filter((issue) => issue.id.startsWith("unimplemented-node"));
+
+    expect(unimplemented).toHaveLength(1);
+    expect(unimplemented[0].severity).toBe("info");
+  });
+
+  it("stays quiet about bindings when given no closure to check against", () => {
+    const issues = validateModule(hostWith(bind(node("a"), "ghost")));
+
+    expect(issues.filter((issue) => issue.severity === "error")).toEqual([]);
+  });
+
+  it("flags a binding whose module has left storage", () => {
+    const host = hostWith(bind(node("a"), "ghost"));
+    const issues = validateModule(host, closureFrom([host]));
+
+    expect(issues.some((issue) => issue.message.includes("no longer in storage"))).toBe(true);
+  });
+
+  it("flags a mapping onto ports the bound module no longer has", () => {
+    const usage = {
+      ...node("a", { outputs: [resource("o1", "Invoice")] }),
+      binding: { moduleId: "inner", inputs: {}, outputs: { o1: "gone" } },
+    };
+    const inner = { ...moduleWith("inner", []), outputs: [resource("kept", "Invoice")] };
+    const host = hostWith(usage);
+
+    const issues = validateModule(host, closureFrom([host, inner]));
+
+    expect(issues.some((issue) => issue.message.includes("no longer has"))).toBe(true);
+  });
+
+  it("flags a bound module that no longer satisfies the usage", () => {
+    const usage = bind(node("a", { outputs: [resource("o1", "Invoice")] }), "inner");
+    const inner = moduleWith("inner", []);
+    const host = hostWith(usage);
+
+    const issues = validateModule(host, closureFrom([host, inner]));
+
+    expect(
+      issues.some((issue) => issue.message.includes("no longer satisfies") && issue.message.includes("Invoice"))
+    ).toBe(true);
+  });
+
+  it("accepts a compatible binding", () => {
+    const usage = bind(node("a", { outputs: [resource("o1", "Invoice")] }), "inner");
+    const inner = { ...moduleWith("inner", []), outputs: [resource("m-out", "Invoice")] };
+    const host = hostWith(usage);
+
+    const issues = validateModule(host, closureFrom([host, inner]));
+
+    expect(issues.filter((issue) => issue.severity === "error")).toEqual([]);
   });
 });
 
