@@ -40,6 +40,25 @@ export function edge(
   };
 }
 
+/** A module with the given implementation nodes and no signature. */
+export function moduleWith(id: string, nodes: NodeModel[], edges: EdgeModel[] = []): ModuleModel {
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    id,
+    name: id,
+    inputs: [],
+    outputs: [],
+    updatedAt: "2024-01-01T00:00:00.000Z",
+    nodes,
+    edges,
+  };
+}
+
+/** Binds a node to a module with an empty port mapping. */
+export function bind(target: NodeModel, moduleId: string): NodeModel {
+  return { ...target, binding: { moduleId, inputs: {}, outputs: {} } };
+}
+
 /** A module whose implementation is two nodes joined by one resource edge. */
 export function connectedModule(): ModuleModel {
   return {
