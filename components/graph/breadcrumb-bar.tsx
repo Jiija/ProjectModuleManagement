@@ -42,7 +42,7 @@ export function BreadcrumbBar() {
     moduleId;
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-3">
       <div className="flex min-w-0 flex-wrap items-center gap-1 text-sm">
         {context.frames.map((frame, index) => (
           <div key={`${frame.moduleId}:${index}`} className="flex min-w-0 items-center gap-1">

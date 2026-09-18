@@ -15,6 +15,7 @@ import { GraphCanvas } from "@/components/graph/graph-canvas";
 import { LibraryBrowser } from "@/components/graph/library-browser";
 import { NodeInspector } from "@/components/graph/node-inspector";
 import { ProjectPicker } from "@/components/graph/project-picker";
+import { ReportSurface } from "@/components/graph/report-surface";
 import { SaveStatus } from "@/components/graph/save-status";
 import { SpaceSurface } from "@/components/graph/space-surface";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -163,6 +164,8 @@ export default function Page() {
           <CardContent className="relative h-[calc(100%-88px)] p-0">
             {focus.kind === "space" ? (
               <SpaceSurface nodeId={focus.nodeId} space={focus.space} />
+            ) : focus.kind === "report" ? (
+              <ReportSurface space={focus.space} />
             ) : focus.kind === "library" ? (
               <ScrollArea className="h-full">
                 <div className="p-4">

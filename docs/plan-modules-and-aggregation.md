@@ -12,7 +12,7 @@ Audience: an agent implementing this without access to the design conversation.
 | 3 — Module index | done |
 | 4 — Binding and the library | done |
 | 5 — Projects, contexts, and navigation | done |
-| 6 — Aggregation | not started |
+| 6 — Aggregation | done |
 | 7 — HTML export | not started |
 | 8 — Shared-editing safety | not started |
 
@@ -381,6 +381,18 @@ Acceptance:
 - `maxDepth` truncates without losing shallower entries.
 - A cyclic closure terminates and reports the cycle rather than hanging.
 - Boundary nodes are excluded from aggregation.
+
+As built, three deviations:
+- **`aggregateSpaces`, not `collectSpaceEntries`.** It returns
+  `{ entries, cycles, missing, truncated }`, because a report has to be able to
+  say why it stopped somewhere rather than quietly under-reporting.
+- **Only the current path blocks a descent, not a visited set.** A module used
+  twice in two branches is aggregated twice: both usages are work to be done. Only
+  a module already open above the current node is refused, which is what a cycle
+  actually is here.
+- **`progressOf` distinguishes tracked from total.** Unmarked lines count as
+  items; only lines carrying a `[ ]` or `[x]` count towards progress, so a prose
+  list is not reported as 0% done.
 
 ## Phase 7 — HTML export
 
