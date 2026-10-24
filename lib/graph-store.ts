@@ -33,6 +33,7 @@ import {
   type Focus,
 } from "./context";
 import { createGraphViewRepository, createModuleRepository } from "./repositories";
+import { createSelfModules, createSelfViews, GRAPH_EDITOR_ID } from "./self-module";
 import {
   readActiveProjectId,
   readLastModuleId,
@@ -285,10 +286,27 @@ export const useGraphStore = create<GraphStore>((set, get) => {
     initialize: async () => {
       initializePromise ??= (async () => {
         try {
-          const [folder, library] = await Promise.all([
+          const [folder, loaded] = await Promise.all([
             moduleRepository.getStorageFolder(),
             moduleRepository.loadAllModules(),
           ]);
+
+          // The editor, described as a module. Only when it is absent, so a copy
+          // the user has since edited is never overwritten.
+          let library = loaded;
+          if (!library.some((candidate) => candidate.id === GRAPH_EDITOR_ID)) {
+            for (const candidate of createSelfModules()) {
+              if (!library.some((existing) => existing.id === candidate.id)) {
+                await moduleRepository.saveModule(candidate);
+              }
+            }
+            for (const view of createSelfViews()) {
+              if (!(await viewRepository.loadView(view.graphId))) {
+                await viewRepository.saveView(view);
+              }
+            }
+            library = await moduleRepository.loadAllModules();
+          }
 
           const modules = summarize(library);
 
@@ -303,7 +321,11 @@ export const useGraphStore = create<GraphStore>((set, get) => {
             id && modules.some((summary) => summary.id === id) ? id : null;
 
           const projectId =
-            stored(readActiveProjectId()) ?? stored(readLastModuleId()) ?? modules[0]?.id ?? "main";
+            stored(readActiveProjectId()) ??
+            stored(readLastModuleId()) ??
+            stored(GRAPH_EDITOR_ID) ??
+            modules[0]?.id ??
+            "main";
 
           await get().openProject(projectId);
         } catch (error) {
